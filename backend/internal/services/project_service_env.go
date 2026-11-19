@@ -49,6 +49,32 @@ func (s *ProjectService) ImportProjectEnvironment(ctx context.Context, project *
 		}
 	}
 
+	// If project has a DeploymentPlan containing environment variables (e.g. customized in UI), import them
+	if len(project.DeploymentPlan) > 0 && string(project.DeploymentPlan) != "{}" {
+		var plan discovery.DeploymentPlan
+		if err := json.Unmarshal(project.DeploymentPlan, &plan); err == nil && len(plan.Environment) > 0 {
+			svcMap := make(map[string]uuid.UUID)
+			for _, svc := range project.Services {
+				svcMap[svc.Name] = svc.ID
+			}
+			for _, env := range plan.Environment {
+				val := env.RawValue
+				if val == "" && env.Value != "[REDACTED]" && !strings.Contains(env.Value, "••") {
+					val = env.Value
+				}
+				if val != "" {
+					var svcID *uuid.UUID
+					if env.ServiceName != "" {
+						if id, ok := svcMap[env.ServiceName]; ok {
+							svcID = &id
+						}
+					}
+					addEntry(svcID, env.Key, val)
+				}
+			}
+		}
+	}
+
 	if project.SourceType == models.SourceTypeLocalAgent && project.SourceReference != "" {
 		sourceUUID, err := uuid.Parse(project.SourceReference)
 		if err != nil {
@@ -264,5 +290,82 @@ func (s *ProjectService) ImportProjectEnvironment(ctx context.Context, project *
 		return 0, nil
 	}
 
+	entries = ResolveHierarchicalImportEntries(entries)
+
 	return s.secretService.ImportEnvVarsIfMissing(ctx, project.ID, ownerID, entries)
+}
+
+// ResolveHierarchicalImportEntries resolves variable references and unescapes double-dollar signs
+// across imported environment entries while preserving service-level scoping and inheritance.
+// Root/project-level variables (ServiceID == nil) are resolved first.
+// Each service context starts with resolved root variables, overlaying the service's own declarations.
+// This prevents root .env variables from colliding with or corrupting service compose definitions.
+func ResolveHierarchicalImportEntries(entries []ImportEnvVarEntry) []ImportEnvVarEntry {
+	if len(entries) == 0 {
+		return entries
+	}
+
+	// 1. Resolve root/project-level variables (ServiceID == nil).
+	rootMap := make(map[string]string)
+	for _, e := range entries {
+		if e.ServiceID == nil {
+			rootMap[e.Key] = e.Value
+		}
+	}
+	resolvedRootMap, _ := envparser.ResolveEnvMap(rootMap, false)
+	if resolvedRootMap == nil {
+		resolvedRootMap = rootMap
+	}
+
+	// 2. Resolve service-level variables hierarchically:
+	// Each service starts with resolved root variables, then overlays its own declarations.
+	// This ensures service compose definitions can reference root variables without collision,
+	// and prevents root .env variables from clobbering service-specific settings.
+	svcEntriesMap := make(map[uuid.UUID]map[string]string)
+	for _, e := range entries {
+		if e.ServiceID != nil {
+			sid := *e.ServiceID
+			if svcEntriesMap[sid] == nil {
+				svcEntriesMap[sid] = make(map[string]string)
+			}
+			svcEntriesMap[sid][e.Key] = e.Value
+		}
+	}
+
+	resolvedSvcMaps := make(map[uuid.UUID]map[string]string, len(svcEntriesMap))
+	for sid, svs := range svcEntriesMap {
+		scopedContext := make(map[string]string, len(resolvedRootMap)+len(svs))
+		for k, v := range resolvedRootMap {
+			scopedContext[k] = v
+		}
+		for k, v := range svs {
+			scopedContext[k] = v
+		}
+		resolvedScoped, _ := envparser.ResolveEnvMap(scopedContext, false)
+		if resolvedScoped == nil {
+			resolvedScoped = scopedContext
+		}
+		resolvedSvcMaps[sid] = resolvedScoped
+	}
+
+	// 3. Assign resolved values back to corresponding entries and unescape double dollars.
+	out := make([]ImportEnvVarEntry, len(entries))
+	copy(out, entries)
+	for i := range out {
+		if out[i].ServiceID == nil {
+			if rVal, ok := resolvedRootMap[out[i].Key]; ok {
+				out[i].Value = rVal
+			}
+		} else {
+			sid := *out[i].ServiceID
+			if sm, ok := resolvedSvcMaps[sid]; ok {
+				if rVal, ok := sm[out[i].Key]; ok {
+					out[i].Value = rVal
+				}
+			}
+		}
+		out[i].Value = envparser.UnescapeDoubleDollar(out[i].Value)
+	}
+
+	return out
 }

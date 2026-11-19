@@ -29,10 +29,17 @@ import {
   Clock,
   RotateCcw,
   TrendingUp,
+  Maximize2,
+  Minimize2,
+  LayoutGrid,
+  Rows,
+  BarChart2,
 } from 'lucide-react';
 
 interface RuntimeMetricsPanelProps {
   projectId: string;
+  projectStatus?: string;
+  services?: any[];
 }
 
 interface LiveAggregatePoint {
@@ -81,7 +88,7 @@ function formatTimeLabel(iso: string): string {
 export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
   const [metrics, setMetrics] = useState<ProjectRuntimeMetrics | null>(null);
   const [history, setHistory] = useState<ProjectMetricsHistoryResponse | null>(null);
-  const [historyHours, setHistoryHours] = useState<1 | 6 | 24>(1);
+  const [historyHours, setHistoryHours] = useState<1 | 6 | 24 | 72>(1);
   const [historyMetricView, setHistoryMetricView] = useState<'compute' | 'network'>('compute');
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -90,6 +97,13 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [liveAggSeries, setLiveAggSeries] = useState<LiveAggregatePoint[]>([]);
   const [liveServiceSeries, setLiveServiceSeries] = useState<Record<string, LiveServicePoint[]>>({});
+  const [graphSize, setGraphSize] = useState<'standard' | 'large'>('standard');
+  const [expandedCard, setExpandedCard] = useState<string | null>(null);
+  const [histLayout, setHistLayout] = useState<'grid' | 'stacked'>('grid');
+
+  const toggleExpand = (cardId: string) => {
+    setExpandedCard((curr) => (curr === cardId ? null : cardId));
+  };
 
   const appendLiveSnapshot = useCallback((data: ProjectRuntimeMetrics) => {
     const ts = data.collected_at || new Date().toISOString();
@@ -243,9 +257,10 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
       buckets.set(key, cur);
     }
 
+    const sliceCount = graphSize === 'large' || expandedCard ? -72 : -36;
     const fromHistory = Array.from(buckets.values())
       .sort((a, b) => a.ts.localeCompare(b.ts))
-      .slice(-36)
+      .slice(sliceCount)
       .map((b) => ({
         label: formatTimeLabel(b.ts),
         cpuPercent: b.cpu,
@@ -265,7 +280,7 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
       rxBytes: pt.rxBytes,
       txBytes: pt.txBytes,
     }));
-  }, [history?.samples, liveAggSeries]);
+  }, [history?.samples, liveAggSeries, graphSize, expandedCard]);
 
   const aggregateLimits = useMemo(() => {
     const totalCpuLimitPct = Math.max(
@@ -309,19 +324,19 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
   return (
     <div className="flex-1 flex flex-col min-h-0 space-y-5 overflow-y-auto pr-1">
       {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-surface-card border border-surface-border rounded-lg p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-surface-card border border-surface-border rounded-lg p-4 shadow-sm">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-md bg-surface-elevated border border-surface-border">
+          <div className="p-2.5 rounded-lg bg-surface-elevated border border-surface-border text-emerald-400 shadow-inner">
             <Activity className="w-5 h-5 text-emerald-400" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-white">Runtime Telemetry &amp; Health</h3>
+              <h3 className="text-sm font-semibold text-white tracking-tight">Runtime Telemetry &amp; Health</h3>
               {metrics && (
                 <Badge variant={metrics.cached ? 'neutral' : 'success'}>
                   {metrics.cached
                     ? `Cached (${Math.max(0, Math.round(metrics.cache_age_seconds ?? 0))}s)`
-                    : 'Live'}
+                    : 'Live Telemetry'}
                 </Badge>
               )}
             </div>
@@ -333,14 +348,46 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Graph Size & Layout Density Toggle */}
+          <div className="inline-flex rounded-md border border-surface-border bg-surface p-0.5">
+            <button
+              type="button"
+              onClick={() => setGraphSize('standard')}
+              className={cn(
+                'px-2.5 py-1 rounded text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer',
+                graphSize === 'standard'
+                  ? 'bg-surface-elevated text-white font-semibold border border-surface-border shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+              )}
+              title="Standard view: compact two-column graphs"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Standard</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGraphSize('large')}
+              className={cn(
+                'px-2.5 py-1 rounded text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer',
+                graphSize === 'large'
+                  ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40 shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+              )}
+              title="Large view: full-width expansive graphs with high data resolution"
+            >
+              <Rows className="w-3.5 h-3.5 text-blue-400" />
+              <span>Large Graphs</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setAutoRefresh((v) => !v)}
             className={cn(
-              'px-2.5 py-1.5 rounded text-xs font-mono border transition-colors',
+              'px-2.5 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer',
               autoRefresh
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 font-medium'
                 : 'bg-surface-elevated text-neutral-400 border-surface-border hover:text-white'
             )}
           >
@@ -350,159 +397,253 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
             type="button"
             onClick={handleManualRefresh}
             disabled={loading || refreshing}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-surface-elevated hover:bg-surface-border text-xs text-neutral-300 hover:text-white transition-colors border border-surface-border"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-surface-elevated hover:bg-surface-border text-xs text-neutral-300 hover:text-white transition-colors border border-surface-border cursor-pointer"
           >
-            <RefreshCw className={cn('w-3.5 h-3.5', (loading || refreshing) && 'animate-spin')} />
+            <RefreshCw className={cn('w-3.5 h-3.5', (loading || refreshing) && 'animate-spin text-emerald-400')} />
             <span>Refresh</span>
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
+        <div className="p-3.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Aggregate Telemetry Graphs (Graphs prioritized over plain numeric cards) */}
+      {/* Aggregate Telemetry Graphs (Large / Standard Responsive Grid) */}
       {metrics && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className={cn('grid gap-4', graphSize === 'large' ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2')}>
           {/* Compute Overview Graph: CPU & Memory Live Gauges + Time-Series Graph */}
-          <div className="rounded-lg border border-surface-border bg-surface p-4 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Cpu className="w-4 h-4 text-blue-400" />
-                <span>Aggregate Compute Utilization</span>
+          {(() => {
+            const isComputeExpanded = graphSize === 'large' || expandedCard === 'compute';
+            return (
+              <div
+                className={cn(
+                  'rounded-lg border border-surface-border bg-surface p-4.5 space-y-4 shadow-sm transition-all',
+                  isComputeExpanded && 'lg:col-span-2'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-surface-border/60 pb-3">
+                  <div className="flex items-center gap-2.5 text-xs font-semibold text-white">
+                    <div className="p-1.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400">
+                      <Cpu className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span>Aggregate Compute Utilization</span>
+                      <span className="text-[11px] text-neutral-400 font-mono font-normal block sm:inline sm:ml-2">
+                        CPU {metrics.total_cpu_percent.toFixed(1)}% · Mem {formatBytes(metrics.total_memory_used_bytes)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-surface-border text-neutral-400 hidden sm:inline">
+                      {projectTimeline.length} data points
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand('compute')}
+                      className="p-1 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors border border-surface-border/60 cursor-pointer"
+                      title={isComputeExpanded ? 'Collapse graph' : 'Expand full width'}
+                    >
+                      {isComputeExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={cn(
+                    'gap-3 items-center py-2 px-3 rounded-lg bg-surface-elevated/40 border border-surface-border/60',
+                    isComputeExpanded ? 'grid grid-cols-2 sm:grid-cols-4' : 'grid grid-cols-2'
+                  )}
+                >
+                  <RadialGauge
+                    value={aggregateLimits.aggCpuPctOfQuota}
+                    max={100}
+                    size={isComputeExpanded ? 104 : 92}
+                    label="CPU Quota"
+                    valueLabel={`${metrics.total_cpu_percent.toFixed(1)}%`}
+                    sublabel={`of ${aggregateLimits.totalCpuLimitPct.toFixed(0)}% cap`}
+                    color="#3b82f6"
+                  />
+                  <RadialGauge
+                    value={aggregateLimits.aggMemPct}
+                    max={100}
+                    size={isComputeExpanded ? 104 : 92}
+                    label="Memory"
+                    valueLabel={`${aggregateLimits.aggMemPct.toFixed(0)}%`}
+                    sublabel={`${formatBytes(metrics.total_memory_used_bytes)} / ${formatBytes(aggregateLimits.totalMemLimitBytes)}`}
+                  />
+                  {isComputeExpanded && (
+                    <>
+                      <div className="p-3 rounded bg-surface/70 border border-surface-border/60 space-y-1 text-center font-mono">
+                        <span className="text-[10px] text-neutral-400 uppercase tracking-wider block">Peak Observed CPU</span>
+                        <span className="text-sm font-bold text-blue-400">
+                          {Math.max(...projectTimeline.map((p) => p.cpuPercent), metrics.total_cpu_percent).toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="p-3 rounded bg-surface/70 border border-surface-border/60 space-y-1 text-center font-mono">
+                        <span className="text-[10px] text-neutral-400 uppercase tracking-wider block">Peak Memory Used</span>
+                        <span className="text-sm font-bold text-emerald-400">
+                          {formatBytes(Math.max(...projectTimeline.map((p) => p.memoryMB * 1024 * 1024), metrics.total_memory_used_bytes))}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <AreaLineChart
+                  height={isComputeExpanded ? 290 : 210}
+                  viewBoxWidth={isComputeExpanded ? 920 : 680}
+                  showSummaryStats={true}
+                  labels={projectTimeline.map((p) => p.label)}
+                  series={[
+                    {
+                      id: 'cpu',
+                      name: 'CPU %',
+                      color: '#3b82f6',
+                      data: projectTimeline.map((p) => p.cpuPercent),
+                    },
+                    {
+                      id: 'mem',
+                      name: 'Memory MB',
+                      color: '#10b981',
+                      data: projectTimeline.map((p) => p.memoryMB),
+                    },
+                  ]}
+                  formatY={(v) => v.toFixed(1)}
+                  emptyMessage="Collecting aggregate compute samples..."
+                  ariaLabel="Aggregate CPU and Memory utilization graph"
+                />
               </div>
-              <span className="text-[11px] font-mono text-neutral-400">
-                CPU {metrics.total_cpu_percent.toFixed(1)}% · Mem {formatBytes(metrics.total_memory_used_bytes)}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 items-center py-1 px-2 rounded-md bg-surface-elevated/40 border border-surface-border/60">
-              <RadialGauge
-                value={aggregateLimits.aggCpuPctOfQuota}
-                max={100}
-                size={96}
-                label="CPU Quota"
-                valueLabel={`${metrics.total_cpu_percent.toFixed(1)}%`}
-                sublabel={`of ${aggregateLimits.totalCpuLimitPct.toFixed(0)}% cap`}
-                color="#3b82f6"
-              />
-              <RadialGauge
-                value={aggregateLimits.aggMemPct}
-                max={100}
-                size={96}
-                label="Memory"
-                valueLabel={`${aggregateLimits.aggMemPct.toFixed(0)}%`}
-                sublabel={`${formatBytes(metrics.total_memory_used_bytes)} / ${formatBytes(aggregateLimits.totalMemLimitBytes)}`}
-              />
-            </div>
-
-            <AreaLineChart
-              height={150}
-              labels={projectTimeline.map((p) => p.label)}
-              series={[
-                {
-                  id: 'cpu',
-                  name: 'CPU %',
-                  color: '#3b82f6',
-                  data: projectTimeline.map((p) => p.cpuPercent),
-                },
-                {
-                  id: 'mem',
-                  name: 'Memory MB',
-                  color: '#10b981',
-                  data: projectTimeline.map((p) => p.memoryMB),
-                },
-              ]}
-              formatY={(v) => v.toFixed(1)}
-              emptyMessage="Collecting aggregate compute samples..."
-              ariaLabel="Aggregate CPU and Memory utilization graph"
-            />
-          </div>
+            );
+          })()}
 
           {/* Network I/O & Service Resource Comparison Graphs */}
-          <div className="rounded-lg border border-surface-border bg-surface p-4 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Network className="w-4 h-4 text-indigo-400" />
-                <span>Network Traffic &amp; Service Distribution</span>
-              </div>
-              <span className="text-[11px] font-mono text-neutral-400">
-                Total {formatBytes(metrics.total_network_rx_bytes + metrics.total_network_tx_bytes)}
-              </span>
-            </div>
+          {(() => {
+            const isNetworkExpanded = graphSize === 'large' || expandedCard === 'network';
+            return (
+              <div
+                className={cn(
+                  'rounded-lg border border-surface-border bg-surface p-4.5 space-y-4 shadow-sm transition-all',
+                  isNetworkExpanded && 'lg:col-span-2'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-surface-border/60 pb-3">
+                  <div className="flex items-center gap-2.5 text-xs font-semibold text-white">
+                    <div className="p-1.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
+                      <Network className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span>Network Traffic &amp; Service Distribution</span>
+                      <span className="text-[11px] text-neutral-400 font-mono font-normal block sm:inline sm:ml-2">
+                        Total {formatBytes(metrics.total_network_rx_bytes + metrics.total_network_tx_bytes)}
+                      </span>
+                    </div>
+                  </div>
 
-            <div className="p-3 rounded-md bg-surface-elevated/40 border border-surface-border/60 space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
-                <span>Ingress vs Egress Share</span>
-                <span className="text-neutral-300">
-                  Rx {formatBytes(metrics.total_network_rx_bytes)} · Tx {formatBytes(metrics.total_network_tx_bytes)}
-                </span>
-              </div>
-              <StackedDistributionBar
-                height={11}
-                formatValue={(v) => formatBytes(v)}
-                segments={[
-                  {
-                    id: 'rx',
-                    label: 'Ingress (Rx)',
-                    value: metrics.total_network_rx_bytes,
-                    color: '#6366f1',
-                  },
-                  {
-                    id: 'tx',
-                    label: 'Egress (Tx)',
-                    value: metrics.total_network_tx_bytes,
-                    color: '#a855f7',
-                  },
-                ]}
-              />
-            </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated border border-surface-border text-neutral-400 hidden sm:inline">
+                      {projectTimeline.length} data points
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand('network')}
+                      className="p-1 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors border border-surface-border/60 cursor-pointer"
+                      title={isNetworkExpanded ? 'Collapse graph' : 'Expand full width'}
+                    >
+                      {isNetworkExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
 
-            <AreaLineChart
-              height={150}
-              labels={projectTimeline.map((p) => p.label)}
-              series={[
-                {
-                  id: 'rx',
-                  name: 'Ingress (Rx)',
-                  color: '#6366f1',
-                  data: projectTimeline.map((p) => p.rxBytes),
-                },
-                {
-                  id: 'tx',
-                  name: 'Egress (Tx)',
-                  color: '#a855f7',
-                  data: projectTimeline.map((p) => p.txBytes),
-                },
-              ]}
-              formatY={(v) => formatBytes(v)}
-              emptyMessage="Collecting network I/O samples..."
-              ariaLabel="Aggregate Network Ingress and Egress graph"
-            />
-          </div>
+                <div className="p-3 rounded-lg bg-surface-elevated/40 border border-surface-border/60 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
+                    <span>Ingress vs Egress Proportional Distribution</span>
+                    <span className="text-neutral-300">
+                      Rx {formatBytes(metrics.total_network_rx_bytes)} · Tx {formatBytes(metrics.total_network_tx_bytes)}
+                    </span>
+                  </div>
+                  <StackedDistributionBar
+                    height={12}
+                    formatValue={(v) => formatBytes(v)}
+                    segments={[
+                      {
+                        id: 'rx',
+                        label: 'Ingress (Rx)',
+                        value: metrics.total_network_rx_bytes,
+                        color: '#6366f1',
+                      },
+                      {
+                        id: 'tx',
+                        label: 'Egress (Tx)',
+                        value: metrics.total_network_tx_bytes,
+                        color: '#a855f7',
+                      },
+                    ]}
+                  />
+                </div>
+
+                <AreaLineChart
+                  height={isNetworkExpanded ? 290 : 210}
+                  viewBoxWidth={isNetworkExpanded ? 920 : 680}
+                  showSummaryStats={true}
+                  labels={projectTimeline.map((p) => p.label)}
+                  series={[
+                    {
+                      id: 'rx',
+                      name: 'Ingress (Rx)',
+                      color: '#6366f1',
+                      data: projectTimeline.map((p) => p.rxBytes),
+                    },
+                    {
+                      id: 'tx',
+                      name: 'Egress (Tx)',
+                      color: '#a855f7',
+                      data: projectTimeline.map((p) => p.txBytes),
+                    },
+                  ]}
+                  formatY={(v) => formatBytes(v)}
+                  emptyMessage="Collecting network I/O samples..."
+                  ariaLabel="Aggregate Network Ingress and Egress graph"
+                />
+              </div>
+            );
+          })()}
         </div>
       )}
 
       {/* Comparative Service Utilization Bar Graph */}
       {services.length > 0 && (
-        <div className="rounded-lg border border-surface-border bg-surface p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <HardDrive className="w-4 h-4 text-emerald-400" />
-              <span>Per-Service Resource Load Comparison</span>
+        <div className="rounded-lg border border-surface-border bg-surface p-4.5 space-y-3.5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 border-b border-surface-border/60 pb-3">
+            <div className="flex items-center gap-2.5 text-xs font-semibold text-white">
+              <div className="p-1.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                <HardDrive className="w-4 h-4" />
+              </div>
+              <div>
+                <span>Per-Service Resource Load Comparison</span>
+                <span className="text-[11px] text-neutral-400 font-mono font-normal block sm:inline sm:ml-2">
+                  Memory % vs CPU load across {services.length} service{services.length === 1 ? '' : 's'}
+                </span>
+              </div>
             </div>
-            <span className="text-[11px] font-mono text-neutral-500">
-              Memory % vs CPU load across {services.length} service{services.length === 1 ? '' : 's'}
-            </span>
+
+            <button
+              type="button"
+              onClick={() => toggleExpand('comparison')}
+              className="p-1 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors border border-surface-border/60 cursor-pointer"
+              title={expandedCard === 'comparison' ? 'Collapse view' : 'Expand full width'}
+            >
+              {expandedCard === 'comparison' ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-3 rounded-md bg-surface-elevated/35 border border-surface-border/60 space-y-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-400 block">
+          <div className={cn('grid gap-4', expandedCard === 'comparison' ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2')}>
+            <div className="p-3.5 rounded-lg bg-surface-elevated/35 border border-surface-border/60 space-y-2.5">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 font-semibold block">
                 CPU Load by Service
               </span>
               <HorizontalBarChart
@@ -518,8 +659,8 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
               />
             </div>
 
-            <div className="p-3 rounded-md bg-surface-elevated/35 border border-surface-border/60 space-y-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-400 block">
+            <div className="p-3.5 rounded-lg bg-surface-elevated/35 border border-surface-border/60 space-y-2.5">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 font-semibold block">
                 Memory Saturation by Service
               </span>
               <HorizontalBarChart
@@ -544,24 +685,26 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
       )}
 
       {/* Per-Service Visual Telemetry Cards */}
-      <div className="space-y-3">
+      <div className="space-y-4">
         {services.length === 0 ? (
-          <div className="p-6 rounded-lg bg-surface-card border border-surface-border text-center text-xs text-neutral-400">
-            No services found for this project.
+          <div className="p-8 rounded-lg bg-surface border border-surface-border text-center text-xs text-neutral-400 font-mono">
+            No running containers discovered for this project.
           </div>
         ) : (
           services.map((svc) => {
+            const isSvcExpanded = graphSize === 'large' || expandedCard === svc.service_id;
             const histSamples = samplesByService.get(svc.service_id) || [];
             const liveSamples = liveServiceSeries[svc.service_id] || [];
             const useHist = histSamples.length >= 2;
+            const sampleSlice = isSvcExpanded ? -48 : -24;
             const trendLabels = useHist
-              ? histSamples.slice(-24).map((s) => formatTimeLabel(s.sampled_at))
+              ? histSamples.slice(sampleSlice).map((s) => formatTimeLabel(s.sampled_at))
               : liveSamples.map((s) => s.label);
             const cpuTrend = useHist
-              ? histSamples.slice(-24).map((s) => s.cpu_percent)
+              ? histSamples.slice(sampleSlice).map((s) => s.cpu_percent)
               : liveSamples.map((s) => s.cpuPercent);
             const memTrend = useHist
-              ? histSamples.slice(-24).map((s) => s.memory_percent)
+              ? histSamples.slice(sampleSlice).map((s) => s.memory_percent)
               : liveSamples.map((s) => s.memoryPercent);
 
             const cpuMaxPct = Math.max(100, (svc.cpu_limit_millicores || 1000) / 10);
@@ -571,14 +714,14 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
             return (
               <div
                 key={svc.service_id}
-                className="rounded-lg border border-surface-border bg-surface-elevated/40 p-4 space-y-4"
+                className="rounded-lg border border-surface-border bg-surface p-4.5 space-y-4 shadow-sm transition-all"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-sm font-semibold text-white truncate">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/50 pb-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-sm font-semibold text-white truncate tracking-tight">
                       {svc.service_name}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-surface border border-surface-border text-[10px] font-mono uppercase text-neutral-400">
+                    <span className="px-2 py-0.5 rounded bg-surface-elevated border border-surface-border text-[10px] font-mono uppercase text-neutral-400">
                       {svc.role || svc.classification}
                     </span>
                     <Badge status={svc.status} />
@@ -604,31 +747,51 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                     <Badge variant={getHealthBadgeVariant(svc.health_status, svc.running)}>
                       <span className="inline-flex items-center gap-1">
                         <HeartPulse className="w-3 h-3" />
-                        <span>Docker: {svc.running ? svc.health_status || 'none' : 'stopped'}</span>
+                        <span>Docker: {svc.running ? svc.health_status || 'healthy' : 'stopped'}</span>
                       </span>
                     </Badge>
                     {svc.health_failing_streak > 0 && (
-                      <span className="text-[11px] text-rose-400">
+                      <span className="text-[11px] text-rose-400 font-semibold">
                         Streak: {svc.health_failing_streak}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(svc.service_id)}
+                      className="p-1 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors border border-surface-border/60 cursor-pointer ml-1"
+                      title={isSvcExpanded ? 'Collapse graph' : 'Expand full width'}
+                    >
+                      {isSvcExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    </button>
                   </div>
                 </div>
 
                 {svc.metric_error && (
-                  <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/20 text-[11px] font-mono text-amber-300">
+                  <div className="px-3 py-1.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-[11px] font-mono text-amber-300">
                     Telemetry note: {svc.metric_error}
                   </div>
                 )}
 
                 {/* Visual Gauges + Live Trend Charts + Proportional Bars */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                <div
+                  className={cn(
+                    'grid gap-3.5 items-stretch',
+                    isSvcExpanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
+                  )}
+                >
                   {/* CPU & Memory Radial Gauges */}
-                  <div className="lg:col-span-4 grid grid-cols-2 gap-2.5 p-3 rounded-md bg-surface/70 border border-surface-border/60 items-center">
+                  <div
+                    className={cn(
+                      'p-3.5 rounded-lg bg-surface-elevated/40 border border-surface-border/60 items-center',
+                      isSvcExpanded
+                        ? 'grid grid-cols-2 sm:grid-cols-4 gap-3'
+                        : 'lg:col-span-4 grid grid-cols-2 gap-2.5'
+                    )}
+                  >
                     <RadialGauge
                       value={(svc.cpu_percent / cpuMaxPct) * 100}
                       max={100}
-                      size={88}
+                      size={isSvcExpanded ? 98 : 88}
                       label="CPU"
                       valueLabel={`${svc.cpu_percent.toFixed(1)}%`}
                       sublabel={`Cap ${svc.cpu_limit_millicores ? `${svc.cpu_limit_millicores}m` : '1000m'}`}
@@ -637,7 +800,7 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                     <RadialGauge
                       value={svc.memory_percent}
                       max={100}
-                      size={88}
+                      size={isSvcExpanded ? 98 : 88}
                       label="Memory"
                       valueLabel={`${svc.memory_percent.toFixed(0)}%`}
                       sublabel={`${formatBytes(svc.memory_used_bytes)} / ${
@@ -646,16 +809,37 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                           : `${svc.memory_limit_mb || 1024} MB`
                       }`}
                     />
+                    {isSvcExpanded && (
+                      <>
+                        <div className="p-2.5 rounded bg-surface border border-surface-border/60 space-y-1 font-mono text-center">
+                          <span className="text-[10px] text-neutral-400 uppercase tracking-wider block">Network Total</span>
+                          <span className="text-xs font-bold text-indigo-300">
+                            {formatBytes(svc.network_rx_bytes + svc.network_tx_bytes)}
+                          </span>
+                        </div>
+                        <div className="p-2.5 rounded bg-surface border border-surface-border/60 space-y-1 font-mono text-center">
+                          <span className="text-[10px] text-neutral-400 uppercase tracking-wider block">Active PIDs</span>
+                          <span className="text-xs font-bold text-amber-300">{svc.pids_current}</span>
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* Live CPU & Memory Trend Area Chart */}
-                  <div className="lg:col-span-5 p-3 rounded-md bg-surface/70 border border-surface-border/60 space-y-1.5">
+                  <div
+                    className={cn(
+                      'p-3.5 rounded-lg bg-surface-elevated/40 border border-surface-border/60 space-y-2',
+                      isSvcExpanded ? 'col-span-full' : 'lg:col-span-5'
+                    )}
+                  >
                     <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-neutral-400">
-                      <span>CPU &amp; Memory Trend</span>
-                      <span className="text-neutral-500">{cpuTrend.length} pts</span>
+                      <span>Live CPU &amp; Memory Trend</span>
+                      <span className="text-neutral-500">{cpuTrend.length} data samples</span>
                     </div>
                     <AreaLineChart
-                      height={115}
+                      height={isSvcExpanded ? 240 : 175}
+                      viewBoxWidth={isSvcExpanded ? 920 : 680}
+                      showSummaryStats={true}
                       maxY={100}
                       labels={trendLabels}
                       series={[
@@ -669,7 +853,12 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                   </div>
 
                   {/* Network I/O & Process Saturation Bars */}
-                  <div className="lg:col-span-3 p-3 rounded-md bg-surface/70 border border-surface-border/60 flex flex-col justify-between space-y-3">
+                  <div
+                    className={cn(
+                      'p-3.5 rounded-lg bg-surface-elevated/40 border border-surface-border/60 flex flex-col justify-between space-y-3',
+                      isSvcExpanded ? 'col-span-full' : 'lg:col-span-3'
+                    )}
+                  >
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-neutral-400">
                         <span>Network Rx / Tx</span>
@@ -678,7 +867,7 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                         </span>
                       </div>
                       <StackedDistributionBar
-                        height={8}
+                        height={9}
                         formatValue={(v) => formatBytes(v)}
                         segments={[
                           { id: 'rx', label: 'Rx', value: svc.network_rx_bytes, color: '#6366f1' },
@@ -704,7 +893,7 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
 
                 {svc.last_health_output && (
                   <div
-                    className="p-2 rounded bg-black/30 border border-surface-border/50 text-[11px] font-mono text-neutral-300 truncate"
+                    className="p-2 rounded bg-black/40 border border-surface-border/50 text-[11px] font-mono text-neutral-300 truncate"
                     title={svc.last_health_output}
                   >
                     <span className="text-neutral-500 mr-1.5">Last health probe:</span>
@@ -718,27 +907,64 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
       </div>
 
       {/* Historical Telemetry Graphs Section */}
-      <div className="rounded-lg border border-surface-border bg-surface-card p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-blue-400" />
-            <h4 className="text-xs font-semibold text-white uppercase tracking-wider">
-              Historical Telemetry Graphs
-            </h4>
-            {history && (
-              <span className="text-[11px] font-mono text-neutral-400">
-                ({history.retention_days}d retention &middot; {history.sample_interval_seconds}s cadence &middot; {history.total_samples} samples)
-              </span>
-            )}
+      <div className="rounded-lg border border-surface-border bg-surface p-4.5 space-y-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-surface-border/60 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-1.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400">
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-semibold text-white uppercase tracking-wider">
+                Historical Telemetry Graphs
+              </h4>
+              {history && (
+                <span className="text-[11px] font-mono text-neutral-400 block sm:inline">
+                  ({history.retention_days}d retention &middot; {history.sample_interval_seconds}s cadence &middot; {history.total_samples} samples)
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            {/* Layout Mode Toggle */}
+            <div className="inline-flex rounded border border-surface-border bg-surface p-0.5">
+              <button
+                type="button"
+                onClick={() => setHistLayout('grid')}
+                className={cn(
+                  'px-2 py-1 rounded text-[11px] transition-colors flex items-center gap-1 cursor-pointer',
+                  histLayout === 'grid'
+                    ? 'bg-surface-elevated text-white font-semibold'
+                    : 'text-neutral-400 hover:text-white'
+                )}
+                title="Grid layout (2 columns)"
+              >
+                <LayoutGrid className="w-3 h-3" />
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistLayout('stacked')}
+                className={cn(
+                  'px-2 py-1 rounded text-[11px] transition-colors flex items-center gap-1 cursor-pointer',
+                  histLayout === 'stacked'
+                    ? 'bg-blue-600/25 text-blue-300 font-semibold border border-blue-500/30'
+                    : 'text-neutral-400 hover:text-white'
+                )}
+                title="Large stacked layout (full-width spacious graphs)"
+              >
+                <Rows className="w-3 h-3" />
+                <span>Large View</span>
+              </button>
+            </div>
+
+            {/* Metric Mode Toggle */}
             <div className="inline-flex rounded border border-surface-border bg-surface p-0.5">
               <button
                 type="button"
                 onClick={() => setHistoryMetricView('compute')}
                 className={cn(
-                  'px-2 py-1 rounded text-[11px] transition-colors',
+                  'px-2 py-1 rounded text-[11px] transition-colors cursor-pointer',
                   historyMetricView === 'compute'
                     ? 'bg-surface-elevated text-white font-semibold'
                     : 'text-neutral-400 hover:text-white'
@@ -750,7 +976,7 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                 type="button"
                 onClick={() => setHistoryMetricView('network')}
                 className={cn(
-                  'px-2 py-1 rounded text-[11px] transition-colors',
+                  'px-2 py-1 rounded text-[11px] transition-colors cursor-pointer',
                   historyMetricView === 'network'
                     ? 'bg-surface-elevated text-white font-semibold'
                     : 'text-neutral-400 hover:text-white'
@@ -760,14 +986,15 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
               </button>
             </div>
 
+            {/* Time Window Buttons */}
             <div className="flex items-center gap-1">
-              {([1, 6, 24] as const).map((h) => (
+              {([1, 6, 24, 72] as const).map((h) => (
                 <button
                   key={h}
                   type="button"
                   onClick={() => setHistoryHours(h)}
                   className={cn(
-                    'px-2.5 py-1 rounded border transition-colors',
+                    'px-2.5 py-1 rounded border transition-colors cursor-pointer',
                     historyHours === h
                       ? 'bg-white text-black border-white font-semibold'
                       : 'bg-surface-elevated text-neutral-400 border-surface-border hover:text-white'
@@ -787,13 +1014,21 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
         )}
 
         {!history || history.summaries.length === 0 ? (
-          <div className="p-4 rounded border border-surface-border/60 bg-surface/40 text-center text-xs text-neutral-400">
+          <div className="p-8 rounded-lg border border-surface-border/60 bg-surface/40 text-center text-xs text-neutral-400 font-mono">
             Background metrics sampler records periodic CPU, memory, network, and restart snapshots here once services are running.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            className={cn(
+              'grid gap-4',
+              histLayout === 'stacked' || graphSize === 'large'
+                ? 'grid-cols-1'
+                : 'grid-cols-1 md:grid-cols-2'
+            )}
+          >
             {history.summaries.map((summary) => {
               const svcSamples = samplesByService.get(summary.service_id) || [];
+              const isLargeHist = histLayout === 'stacked' || graphSize === 'large';
               const labels = svcSamples.map((s) => formatTimeLabel(s.sampled_at));
               const cpuSeries = svcSamples.map((s) => s.cpu_percent);
               const memSeries = svcSamples.map((s) => s.memory_percent);
@@ -803,17 +1038,17 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
               return (
                 <div
                   key={summary.service_id}
-                  className="p-3.5 rounded-lg border border-surface-border bg-surface-elevated/40 space-y-3"
+                  className="p-4 rounded-lg border border-surface-border bg-surface-elevated/40 space-y-3.5 shadow-sm"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white truncate">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/50 pb-2.5">
+                    <span className="text-xs font-semibold text-white truncate tracking-tight">
                       {summary.service_name}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                      <span className="px-1.5 py-0.5 rounded bg-surface border border-surface-border text-neutral-300">
+                      <span className="px-2 py-0.5 rounded bg-surface border border-surface-border text-neutral-300">
                         Avg {summary.avg_cpu_percent.toFixed(1)}% · Peak {summary.peak_cpu_percent.toFixed(1)}%
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-surface border border-surface-border text-neutral-300">
+                      <span className="px-2 py-0.5 rounded bg-surface border border-surface-border text-neutral-300">
                         Peak Mem {formatBytes(summary.peak_memory_bytes)}
                       </span>
                       {summary.max_restart_count > 0 && (
@@ -827,7 +1062,9 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
 
                   {historyMetricView === 'compute' ? (
                     <AreaLineChart
-                      height={165}
+                      height={isLargeHist ? 300 : 210}
+                      viewBoxWidth={isLargeHist ? 920 : 680}
+                      showSummaryStats={true}
                       maxY={Math.max(100, summary.peak_cpu_percent)}
                       labels={labels}
                       series={[
@@ -844,7 +1081,9 @@ export function RuntimeMetricsPanel({ projectId }: RuntimeMetricsPanelProps) {
                     />
                   ) : (
                     <AreaLineChart
-                      height={165}
+                      height={isLargeHist ? 300 : 210}
+                      viewBoxWidth={isLargeHist ? 920 : 680}
+                      showSummaryStats={true}
                       labels={labels}
                       series={[
                         { id: 'rx', name: 'Rx (Ingress)', color: '#6366f1', data: rxSeries },

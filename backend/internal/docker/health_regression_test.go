@@ -186,6 +186,8 @@ func TestRegression_HealthCheck_ContainerActuallyStopped_ReportsDiagnostics(t *t
 	assert.Contains(t, reason, "out of memory kill")
 	assert.Contains(t, reason, "finished_at=2026-10-07T08:00:00Z")
 	assert.Contains(t, reason, "health check timeout")
+	assert.Contains(t, reason, "root_cause_hint")
+	assert.Contains(t, reason, "FATAL: could not load config file")
 }
 
 // 4. Docker health status starting → never promote to healthy.

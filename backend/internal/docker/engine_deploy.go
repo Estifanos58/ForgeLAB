@@ -174,6 +174,7 @@ func (e *Engine) ExecuteDeployment(ctx context.Context, deploymentID uuid.UUID) 
 		ServicesMap:   servicesMap,
 		PathValidator: e.pathValidator,
 		SourceService: e.sourceService,
+		SecretService: e.secretService,
 		DockerClient:  e.dockerClient,
 	}); err != nil {
 		reason := fmt.Sprintf("Preflight validation failed: %v", err)

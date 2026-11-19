@@ -523,6 +523,28 @@ func (s *AgentServer) handleSourceEnvironment(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// Resolve variable references across services using root environment
+	if resolvedRoot, err := envparser.ResolveEnvMap(resp.Root, false); err == nil {
+		resp.Root = resolvedRoot
+	}
+	for sName, sEnv := range resp.Services {
+		combined := make(map[string]string)
+		for k, v := range resp.Root {
+			combined[k] = v
+		}
+		for k, v := range sEnv {
+			combined[k] = v
+		}
+		if resolved, err := envparser.ResolveEnvMap(combined, false); err == nil {
+			for k := range sEnv {
+				if rVal, ok := resolved[k]; ok {
+					sEnv[k] = rVal
+				}
+			}
+		}
+		resp.Services[sName] = sEnv
+	}
+
 	writeJSON(w, http.StatusOK, resp)
 }
 

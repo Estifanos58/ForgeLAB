@@ -27,6 +27,7 @@ import (
 	"github.com/forgelab/backend/internal/agent"
 	"github.com/forgelab/backend/internal/detector"
 	"github.com/forgelab/backend/internal/discovery"
+	"github.com/forgelab/backend/internal/envparser"
 	"github.com/forgelab/backend/internal/logging"
 	"github.com/forgelab/backend/internal/models"
 	"github.com/forgelab/backend/internal/proxy"
@@ -318,6 +319,17 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		normalBuildArgs = normalArgs
 		secretBuildVars = secretVars
 		redactor.SetSecrets(allSecrets)
+
+		if len(runtimeEnvMap) > 0 {
+			if resolved, err := envparser.ResolveEnvMap(runtimeEnvMap, false); err == nil {
+				runtimeEnvMap = resolved
+			}
+		}
+		if len(normalBuildArgs) > 0 {
+			if resolved, err := envparser.ResolveEnvMap(normalBuildArgs, false); err == nil {
+				normalBuildArgs = resolved
+			}
+		}
 	}
 
 	emitLog(models.LogPhaseSource, models.LogStreamSystem, fmt.Sprintf("Starting service deployment #%d for '%s' (role: %s, runtime: %s)...", serviceDeploy.DeployNumber, service.Name, service.Role, service.RuntimeType))
@@ -367,6 +379,7 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		ServicesMap:         servicesMap,
 		PathValidator:       e.pathValidator,
 		SourceService:       e.sourceService,
+		SecretService:       e.secretService,
 		DockerClient:        e.dockerClient,
 		IsServiceDeployment: true,
 	}); err != nil {
@@ -1154,13 +1167,50 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		}
 	}
 
+	isCurrentMongo := strings.Contains(svcNameLower, "mongo") || strings.Contains(svcImageLower, "mongo")
+	if isCurrentMongo {
+		if runtimeEnvMap == nil {
+			runtimeEnvMap = make(map[string]string)
+		}
+		if u, hasU := runtimeEnvMap["MONGO_INITDB_ROOT_USERNAME"]; hasU && strings.TrimSpace(u) != "" {
+			if p, hasP := runtimeEnvMap["MONGO_INITDB_ROOT_PASSWORD"]; !hasP || strings.TrimSpace(p) == "" {
+				runtimeEnvMap["MONGO_INITDB_ROOT_PASSWORD"] = "forgelab_dev_password"
+			}
+		}
+		if _, hasDB := runtimeEnvMap["MONGO_INITDB_DATABASE"]; !hasDB {
+			if dbName, ok := runtimeEnvMap["MONGODB_NAME"]; ok && strings.TrimSpace(dbName) != "" {
+				runtimeEnvMap["MONGO_INITDB_DATABASE"] = strings.TrimSpace(dbName)
+			} else if dbName, ok := runtimeEnvMap["MONGO_DATABASE"]; ok && strings.TrimSpace(dbName) != "" {
+				runtimeEnvMap["MONGO_INITDB_DATABASE"] = strings.TrimSpace(dbName)
+			}
+		}
+	}
+
+	// Resolve cross-variable references within runtime environment (e.g. ${VAR}, ${VAR:-default})
+	// and strictly validate required variables (${VAR:?error}).
+	if len(runtimeEnvMap) > 0 {
+		resolved, err := envparser.ResolveEnvMap(runtimeEnvMap, true)
+		if err != nil {
+			reason := fmt.Sprintf("Environment variable validation failed: %v", err)
+			emitLog(models.LogPhaseStartup, models.LogStreamStderr, reason)
+			emitStatus(models.DeployStatusFailed, nil, &reason)
+			return errors.New(reason)
+		}
+		runtimeEnvMap = resolved
+	}
+
+	// Auto-heal localhost/loopback references to peer services (e.g. databases, cache)
+	e.healLocalhostEnvironment(execCtx, project, service, allProjectServices, runtimeEnvMap, redactor, func(msg string) {
+		emitLog(models.LogPhaseStartup, models.LogStreamSystem, msg)
+	})
+
 	svcEnv := make([]string, 0, len(runtimeEnvMap)+len(allProjectServices)*4+4)
 	for k, v := range runtimeEnvMap {
 		trimmedV := strings.TrimSpace(v)
 		if (k == "DATABASE_URL" || k == "REDIS_URL" || strings.HasSuffix(k, "_URL")) && (trimmedV == "[REDACTED]" || !strings.Contains(trimmedV, "://")) {
 			continue
 		}
-		svcEnv = append(svcEnv, fmt.Sprintf("%s=%s", k, v))
+		svcEnv = append(svcEnv, fmt.Sprintf("%s=%s", k, envparser.UnescapeDoubleDollar(v)))
 	}
 	svcEnv = append(svcEnv, fmt.Sprintf("PORT=%d", intPort))
 	svcEnv = append(svcEnv, fmt.Sprintf("SERVICE_NAME=%s", service.Name))
@@ -1176,6 +1226,24 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 
 	interSvcEnv := e.resolveInterServiceConnectionEnv(execCtx, project, service, allProjectServices, runtimeEnvMap, redactor, hasExplicitDatabaseURL, hasExplicitRedisURL)
 	svcEnv = append(svcEnv, interSvcEnv...)
+
+	// Deduplicate environment variables, ensuring later/authoritative overrides take precedence cleanly
+	envSeen := make(map[string]int)
+	dedupedEnv := make([]string, 0, len(svcEnv))
+	for _, envEntry := range svcEnv {
+		idx := strings.Index(envEntry, "=")
+		if idx <= 0 {
+			continue
+		}
+		k := envEntry[:idx]
+		if existingIdx, exists := envSeen[k]; exists {
+			dedupedEnv[existingIdx] = envEntry
+		} else {
+			envSeen[k] = len(dedupedEnv)
+			dedupedEnv = append(dedupedEnv, envEntry)
+		}
+	}
+	svcEnv = dedupedEnv
 
 	// Parse deployment plan to obtain declared network configurations and aliases
 	var plan discovery.DeploymentPlan
@@ -1297,7 +1365,7 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		runUser = strings.TrimSpace(service.User)
 	}
 	if runUser != "" {
-		containerConfig.User = runUser
+		containerConfig.User = envparser.UnescapeDoubleDollar(runUser)
 	}
 
 	var cmdParts []string
@@ -1316,9 +1384,13 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	}
 
 	if startCmd != "" {
+		startCmd = envparser.UnescapeDoubleDollar(startCmd)
 		cmdParts = parseCommandToArgs(startCmd)
 	}
 	if len(cmdParts) > 0 {
+		for i, part := range cmdParts {
+			cmdParts[i] = envparser.UnescapeDoubleDollar(part)
+		}
 		containerConfig.Cmd = cmdParts
 	}
 
@@ -1334,8 +1406,12 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 				Test: []string{"NONE"},
 			}
 		} else {
+			cleanTest := make([]string, len(hcConfig.Test))
+			for i, t := range hcConfig.Test {
+				cleanTest[i] = envparser.UnescapeDoubleDollar(t)
+			}
 			containerConfig.Healthcheck = &container.HealthConfig{
-				Test: hcConfig.Test,
+				Test: cleanTest,
 			}
 			if hcConfig.IntervalSeconds > 0 {
 				containerConfig.Healthcheck.Interval = time.Duration(hcConfig.IntervalSeconds) * time.Second

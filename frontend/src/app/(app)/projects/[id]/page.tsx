@@ -592,15 +592,15 @@ export default function ProjectPage({ params }: ProjectPageProps) {
         </div>
 
         {/* Secondary Navigation Tabs */}
-        <div className="shrink-0 flex items-center gap-1 border-b border-surface-border pb-px text-xs font-medium mb-3">
+        <div className="shrink-0 flex items-center gap-1 border-b border-surface-border pb-px text-xs font-medium mb-3 overflow-x-auto scrollbar-none">
           <button
             type="button"
             onClick={() => setActiveTab('overview')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'overview'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <Sliders className="w-3.5 h-3.5" />
@@ -611,15 +611,15 @@ export default function ProjectPage({ params }: ProjectPageProps) {
             type="button"
             onClick={() => setActiveTab('deployments')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'deployments'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <History className="w-3.5 h-3.5" />
             <span>Deployments</span>
-            <span className="ml-1 px-1.5 py-0.2 rounded bg-surface-elevated text-[10px] font-mono text-neutral-400">
+            <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-surface-elevated border border-surface-border text-[10px] font-mono text-neutral-300">
               {deployments.length}
             </span>
           </button>
@@ -628,25 +628,25 @@ export default function ProjectPage({ params }: ProjectPageProps) {
             type="button"
             onClick={() => setActiveTab('logs')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'logs'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <Terminal className="w-3.5 h-3.5" />
             <span>Terminal Logs</span>
-            {connected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 ml-0.5" />}
+            {connected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399] ml-0.5 animate-pulse" />}
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('env')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'env'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <Lock className="w-3.5 h-3.5" />
@@ -655,40 +655,40 @@ export default function ProjectPage({ params }: ProjectPageProps) {
 
           <button
             type="button"
-            onClick={() => setActiveTab('topology')}
+            onClick={() => setActiveTab('metrics')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
-              activeTab === 'topology'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
+              activeTab === 'metrics'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
-            <Network className="w-3.5 h-3.5" />
-            <span>Topology & Diagnostics</span>
+            <Activity className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Telemetry &amp; Monitoring</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab('metrics')}
+            onClick={() => setActiveTab('topology')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
-              activeTab === 'metrics'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
+              activeTab === 'topology'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Monitoring</span>
+            <Network className="w-3.5 h-3.5" />
+            <span>Topology &amp; Diagnostics</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('volumes')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'volumes'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <HardDrive className="w-3.5 h-3.5" />
@@ -699,10 +699,10 @@ export default function ProjectPage({ params }: ProjectPageProps) {
             type="button"
             onClick={() => setActiveTab('domains')}
             className={cn(
-              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-colors -mb-px',
+              'px-3 py-2 border-b-2 flex items-center gap-1.5 transition-all -mb-px shrink-0 cursor-pointer',
               activeTab === 'domains'
-                ? 'border-white text-white'
-                : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                ? 'border-white text-white font-semibold'
+                : 'border-transparent text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
             )}
           >
             <Globe className="w-3.5 h-3.5" />

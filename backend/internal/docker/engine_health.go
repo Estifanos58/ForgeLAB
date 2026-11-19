@@ -83,8 +83,21 @@ func (e *Engine) buildContainerExitDiagnostics(ctx context.Context, containerID 
 			parts = append(parts, fmt.Sprintf("recent_health_logs=[%s]", strings.Join(logSnippets, "; ")))
 		}
 	}
-	recentLogs := e.fetchRecentContainerLogs(ctx, containerID, 15)
+	recentLogs := e.fetchRecentContainerLogs(ctx, containerID, 80)
 	if recentLogs != "" {
+		var rootCauseHint string
+		for _, l := range strings.Split(recentLogs, "\n") {
+			low := strings.ToLower(l)
+			if strings.Contains(low, "caused by:") || strings.Contains(low, "fatal:") || strings.Contains(low, "panic:") ||
+				(strings.Contains(low, "exception:") && !strings.Contains(low, "omitted")) ||
+				strings.Contains(low, "connection refused") || strings.Contains(low, "dial error") {
+				rootCauseHint = strings.TrimSpace(l)
+				break
+			}
+		}
+		if rootCauseHint != "" {
+			parts = append(parts, fmt.Sprintf("root_cause_hint=%s", rootCauseHint))
+		}
 		parts = append(parts, fmt.Sprintf("recent_logs=\n%s", recentLogs))
 	}
 	return strings.Join(parts, ", ")
@@ -301,7 +314,7 @@ func (e *Engine) verifyServiceHealth(
 						lastEntry := cJSON.State.Health.Log[len(cJSON.State.Health.Log)-1]
 						diag = strings.TrimSpace(lastEntry.Output)
 					}
-					recentLogs := e.fetchRecentContainerLogs(ctx, containerID, 10)
+					recentLogs := e.fetchRecentContainerLogs(ctx, containerID, 50)
 					msg := fmt.Sprintf("Health verification failed: docker health status=unhealthy (attempt %d)", attempt)
 					if diag != "" {
 						msg = fmt.Sprintf("%s: %s", msg, diag)

@@ -608,3 +608,60 @@ func TestProductionRuntimeCandidates_Recommendations(t *testing.T) {
 	assert.Contains(t, rRec.ProdStartCommand, "puma")
 	require.Len(t, rRec.Candidates, 2)
 }
+
+func TestDiscover_ComposeVariableInterpolationAndHealthcheckEscaping(t *testing.T) {
+	tempDir := t.TempDir()
+
+	envContent := `MONGO_ROOT_USERNAME=test_admin
+MONGO_ROOT_PASSWORD=test_dev_password_2026
+MONGODB_NAME=chat_app
+`
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".env"), []byte(envContent), 0644))
+
+	composeContent := `services:
+  mongodb:
+    image: mongo:7.0
+    container_name: test-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?MONGO_ROOT_USERNAME must be set}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD must be set}
+      MONGO_INITDB_DATABASE: ${MONGODB_NAME:-chat_app}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"db.adminCommand('ping').ok\" | grep -q 1"
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+`
+	composePath := filepath.Join(tempDir, "docker-compose.yml")
+	require.NoError(t, os.WriteFile(composePath, []byte(composeContent), 0644))
+
+	topology, services, err := discovery.ParseComposeFile(composePath, tempDir)
+	require.NoError(t, err)
+	require.NotNil(t, topology)
+	require.Len(t, services, 1)
+
+	mongo := services[0]
+	assert.Equal(t, "mongodb", mongo.Name)
+	assert.Equal(t, 27017, mongo.InternalPort, "mongo should default to 27017")
+
+	// Verify environment variables were properly interpolated
+	envMap := make(map[string]string)
+	for _, e := range mongo.Environment {
+		envMap[e.Key] = e.RawValue
+	}
+	assert.Equal(t, "test_admin", envMap["MONGO_INITDB_ROOT_USERNAME"])
+	assert.Equal(t, "test_dev_password_2026", envMap["MONGO_INITDB_ROOT_PASSWORD"])
+	assert.Equal(t, "chat_app", envMap["MONGO_INITDB_DATABASE"])
+
+	// Verify health check has $$ unescaped to $
+	require.Len(t, mongo.HealthCheck.Test, 2)
+	assert.Equal(t, "CMD-SHELL", mongo.HealthCheck.Test[0])
+	assert.Contains(t, mongo.HealthCheck.Test[1], `"$MONGO_INITDB_ROOT_USERNAME"`)
+	assert.NotContains(t, mongo.HealthCheck.Test[1], `"$$MONGO_INITDB_ROOT_USERNAME"`)
+}

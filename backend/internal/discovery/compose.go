@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,24 +84,38 @@ type RawComposeHealthCheck struct {
 	Disable     bool        `yaml:"disable"`
 }
 
-var composeEnvRegex = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(?::-([^}]*))?\}`)
-
-func expandComposeEnv(content string) string {
-	return composeEnvRegex.ReplaceAllStringFunc(content, func(match string) string {
-		sub := composeEnvRegex.FindStringSubmatch(match)
-		if len(sub) < 2 {
-			return match
-		}
-		varName := sub[1]
-		defaultVal := ""
-		if len(sub) >= 3 {
-			defaultVal = sub[2]
-		}
-		if val, ok := os.LookupEnv(varName); ok && val != "" {
-			return val
-		}
-		return defaultVal
-	})
+func inferInfrastructureDefaultPort(name, image string) int {
+	lowerImg := strings.ToLower(image)
+	lowerName := strings.ToLower(name)
+	switch {
+	case strings.Contains(lowerImg, "mongo") || strings.Contains(lowerName, "mongo"):
+		return 27017
+	case strings.Contains(lowerImg, "postgres") || strings.Contains(lowerName, "postgres"):
+		return 5432
+	case strings.Contains(lowerImg, "mysql") || strings.Contains(lowerName, "mysql") ||
+		strings.Contains(lowerImg, "mariadb") || strings.Contains(lowerName, "mariadb"):
+		return 3306
+	case strings.Contains(lowerImg, "redis") || strings.Contains(lowerName, "redis") ||
+		strings.Contains(lowerImg, "valkey") || strings.Contains(lowerName, "valkey"):
+		return 6379
+	case strings.Contains(lowerImg, "rabbitmq") || strings.Contains(lowerName, "rabbitmq"):
+		return 5672
+	case strings.Contains(lowerImg, "memcached") || strings.Contains(lowerName, "memcached"):
+		return 11211
+	case strings.Contains(lowerImg, "minio") || strings.Contains(lowerName, "minio"):
+		return 9000
+	case strings.Contains(lowerImg, "elasticsearch") || strings.Contains(lowerName, "elasticsearch") ||
+		strings.Contains(lowerImg, "opensearch") || strings.Contains(lowerName, "opensearch"):
+		return 9200
+	case strings.Contains(lowerImg, "clickhouse") || strings.Contains(lowerName, "clickhouse"):
+		return 8123
+	case strings.Contains(lowerImg, "kafka") || strings.Contains(lowerName, "kafka"):
+		return 9092
+	case strings.Contains(lowerImg, "nats") || strings.Contains(lowerName, "nats"):
+		return 4222
+	default:
+		return 8080
+	}
 }
 
 // ParseComposeFile parses a compose file into DiscoveredServices and DiscoveredTopology
@@ -112,7 +125,19 @@ func ParseComposeFile(filePath, repoRoot string) (*DiscoveredTopology, []Discove
 		return nil, nil, fmt.Errorf("failed to read compose file: %w", err)
 	}
 
-	expandedData := expandComposeEnv(string(data))
+	composeDir := filepath.Dir(filePath)
+	envHierarchy := envparser.LoadEnvHierarchy(repoRoot, composeDir)
+	lookup := func(k string) (string, bool) {
+		if val, ok := envHierarchy[k]; ok {
+			return val, true
+		}
+		return os.LookupEnv(k)
+	}
+
+	expandedData, err := envparser.ExpandComposeVariables(string(data), lookup, false)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to expand compose variables: %w", err)
+	}
 
 	var raw RawComposeData
 	if err := yaml.Unmarshal([]byte(expandedData), &raw); err != nil {
@@ -175,7 +200,6 @@ func ParseComposeFile(filePath, repoRoot string) (*DiscoveredTopology, []Discove
 	}
 	sort.Strings(svcNames)
 
-	composeDir := filepath.Dir(filePath)
 	var warnings []string
 	if len(raw.Secrets) > 0 {
 		warnings = append(warnings, "Compose top-level 'secrets' is unsupported; inject secrets via ForgeLAB Environment Variables")
@@ -210,8 +234,15 @@ func ParseComposeFile(filePath, repoRoot string) (*DiscoveredTopology, []Discove
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawSvc.NetworkMode)), "container:") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawSvc.NetworkMode)), "service:") {
 			warnings = append(warnings, fmt.Sprintf("Service '%s': container network sharing is rejected; service will run on isolated project bridge network", name))
 		}
-		svc := parseComposeService(name, rawSvc, repoRoot, composeDir, declaredVolMap)
+		svc := parseComposeService(name, rawSvc, repoRoot, composeDir, declaredVolMap, lookup)
 		services = append(services, svc)
+	}
+
+	reqVars := envparser.FindRequiredVariables(string(data))
+	for varName, msg := range reqVars {
+		if val, ok := lookup(varName); !ok || val == "" {
+			warnings = append(warnings, fmt.Sprintf("Required environment variable '%s' is not set (%s)", varName, msg))
+		}
 	}
 
 	// Link services that share an image with another service that defines a build context/Dockerfile.
@@ -264,7 +295,7 @@ func ParseComposeFile(filePath, repoRoot string) (*DiscoveredTopology, []Discove
 	return topology, services, nil
 }
 
-func parseComposeService(name string, raw RawComposeService, repoRoot, composeDir string, declaredVolumes map[string]bool) DiscoveredService {
+func parseComposeService(name string, raw RawComposeService, repoRoot, composeDir string, declaredVolumes map[string]bool, lookup func(string) (string, bool)) DiscoveredService {
 	classification := ClassifyService(name, raw.Image, raw.Command, raw.Restart)
 	role := inferComposeRole(name, classification, raw)
 
@@ -314,7 +345,7 @@ func parseComposeService(name string, raw RawComposeService, repoRoot, composeDi
 	}
 
 	// Parse ports
-	internalPort, hostPort, publicExposed := parsePorts(raw.Ports, raw.Expose, classification, role)
+	internalPort, hostPort, publicExposed := parsePorts(raw.Ports, raw.Expose, classification, role, name, raw.Image)
 
 	// Parse healthcheck
 	healthCheck := parseHealthCheck(raw.HealthCheck, internalPort)
@@ -329,7 +360,7 @@ func parseComposeService(name string, raw RawComposeService, repoRoot, composeDi
 	networks, networkAliases := parseServiceNetworks(raw.Networks)
 
 	// Parse environment & env_files (explicit environment overrides env_file)
-	explicitEnvVars := parseEnvironment(raw.Environment, name)
+	explicitEnvVars := parseEnvironment(raw.Environment, name, lookup)
 	envFileVars := parseEnvFiles(raw.EnvFile, repoRoot, composeDir, name)
 	envVars := mergeEnvironment(envFileVars, explicitEnvVars)
 
@@ -337,11 +368,11 @@ func parseComposeService(name string, raw RawComposeService, repoRoot, composeDi
 	if raw.Command != nil {
 		switch c := raw.Command.(type) {
 		case string:
-			startCmd = c
+			startCmd = envparser.UnescapeDoubleDollar(c)
 		case []interface{}:
 			var parts []string
 			for _, p := range c {
-				parts = append(parts, fmt.Sprintf("%v", p))
+				parts = append(parts, envparser.UnescapeDoubleDollar(fmt.Sprintf("%v", p)))
 			}
 			startCmd = strings.Join(parts, " ")
 		}
@@ -548,8 +579,13 @@ func parseComposePortEntry(entry interface{}) (intPort int, hPort *int, ok bool)
 	return 0, nil, false
 }
 
-func parsePorts(ports []interface{}, expose []interface{}, classification, role string) (internalPort int, hostPort *int, publicExposed bool) {
+func parsePorts(ports []interface{}, expose []interface{}, classification, role, name, image string) (internalPort int, hostPort *int, publicExposed bool) {
 	internalPort = 8080
+	if classification == ClassificationInfrastructure {
+		if defPort := inferInfrastructureDefaultPort(name, image); defPort > 0 {
+			internalPort = defPort
+		}
+	}
 
 	for _, p := range ports {
 		if ip, hp, ok := parseComposePortEntry(p); ok {
@@ -564,7 +600,15 @@ func parsePorts(ports []interface{}, expose []interface{}, classification, role 
 		}
 	}
 
-	if internalPort == 8080 {
+	if internalPort == 8080 && classification != ClassificationInfrastructure {
+		for _, e := range expose {
+			if ip, _, ok := parseComposePortEntry(e); ok && ip > 0 {
+				internalPort = ip
+				break
+			}
+		}
+	} else if classification == ClassificationInfrastructure {
+		// If explicit expose port is defined, prioritize it
 		for _, e := range expose {
 			if ip, _, ok := parseComposePortEntry(e); ok && ip > 0 {
 				internalPort = ip
@@ -604,10 +648,10 @@ func parseHealthCheck(hc *RawComposeHealthCheck, internalPort int) HealthCheckCo
 	var testCmd []string
 	switch t := hc.Test.(type) {
 	case string:
-		testCmd = []string{"CMD-SHELL", t}
+		testCmd = []string{"CMD-SHELL", envparser.UnescapeDoubleDollar(t)}
 	case []interface{}:
 		for _, item := range t {
-			testCmd = append(testCmd, fmt.Sprintf("%v", item))
+			testCmd = append(testCmd, envparser.UnescapeDoubleDollar(fmt.Sprintf("%v", item)))
 		}
 	}
 
@@ -907,7 +951,7 @@ func parseNetworks(nets interface{}) []string {
 	return names
 }
 
-func parseEnvironment(env interface{}, serviceName string) []EnvironmentProvenance {
+func parseEnvironment(env interface{}, serviceName string, lookup func(string) (string, bool)) []EnvironmentProvenance {
 	var result []EnvironmentProvenance
 	if env == nil {
 		return result
@@ -917,6 +961,7 @@ func parseEnvironment(env interface{}, serviceName string) []EnvironmentProvenan
 	case map[string]interface{}:
 		for k, v := range e {
 			valStr := fmt.Sprintf("%v", v)
+			valStr = envparser.UnescapeDoubleDollar(valStr)
 			isSecret := IsSecretEnvKey(k)
 			val := valStr
 			if isSecret {
@@ -943,7 +988,12 @@ func parseEnvironment(env interface{}, serviceName string) []EnvironmentProvenan
 			val := ""
 			if len(parts) > 1 {
 				val = parts[1]
+			} else if lookup != nil {
+				if ev, ok := lookup(key); ok {
+					val = ev
+				}
 			}
+			val = envparser.UnescapeDoubleDollar(val)
 			isSecret := IsSecretEnvKey(key)
 			displayVal := val
 			if isSecret {

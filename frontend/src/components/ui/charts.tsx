@@ -15,6 +15,7 @@ export interface AreaLineChartProps {
   series: ChartSeries[];
   labels?: string[];
   height?: number;
+  viewBoxWidth?: number;
   minY?: number;
   maxY?: number;
   formatY?: (val: number) => string;
@@ -25,6 +26,7 @@ export interface AreaLineChartProps {
   };
   emptyMessage?: string;
   showLegend?: boolean;
+  showSummaryStats?: boolean;
   className?: string;
   ariaLabel?: string;
 }
@@ -59,13 +61,15 @@ function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
 export function AreaLineChart({
   series,
   labels = [],
-  height = 180,
+  height = 200,
+  viewBoxWidth,
   minY = 0,
   maxY,
   formatY = (v) => v.toFixed(1),
   referenceLine,
   emptyMessage = 'Collecting samples for graph...',
   showLegend = true,
+  showSummaryStats = false,
   className,
   ariaLabel = 'Telemetry time-series chart',
 }: AreaLineChartProps) {
@@ -84,12 +88,12 @@ export function AreaLineChart({
     [series]
   );
 
-  const vbWidth = 600;
-  const vbHeight = Math.max(110, height);
-  const padLeft = 46;
-  const padRight = 14;
-  const padTop = 14;
-  const padBottom = labels.length > 0 ? 24 : 12;
+  const vbWidth = viewBoxWidth || (height >= 240 ? 840 : 680);
+  const vbHeight = Math.max(120, height);
+  const padLeft = 48;
+  const padRight = 18;
+  const padTop = 16;
+  const padBottom = labels.length > 0 ? 26 : 14;
   const plotW = vbWidth - padLeft - padRight;
   const plotH = vbHeight - padTop - padBottom;
 
@@ -110,16 +114,35 @@ export function AreaLineChart({
     return { domainMin: dMin, domainMax: dMax };
   }, [visibleSeries, referenceLine?.value, minY, maxY]);
 
+  // Summary statistics for each visible series
+  const seriesStats = useMemo(() => {
+    const stats: Record<string, { min: number; max: number; avg: number; latest: number }> = {};
+    visibleSeries.forEach((s) => {
+      const valid = s.data.filter((v) => Number.isFinite(v));
+      if (valid.length === 0) {
+        stats[s.id] = { min: 0, max: 0, avg: 0, latest: 0 };
+        return;
+      }
+      const min = Math.min(...valid);
+      const max = Math.max(...valid);
+      const sum = valid.reduce((acc, curr) => acc + curr, 0);
+      const avg = sum / valid.length;
+      const latest = valid[valid.length - 1];
+      stats[s.id] = { min, max, avg, latest };
+    });
+    return stats;
+  }, [visibleSeries]);
+
   if (maxPoints === 0) {
     return (
       <div
         className={cn(
-          'flex items-center justify-center rounded-md border border-dashed border-surface-border bg-black/25 text-xs font-mono text-neutral-500',
+          'flex flex-col items-center justify-center rounded-lg border border-dashed border-surface-border bg-black/30 text-xs font-mono text-neutral-500 p-6',
           className
         )}
-        style={{ height }}
+        style={{ minHeight: height }}
       >
-        {emptyMessage}
+        <span className="animate-pulse">{emptyMessage}</span>
       </div>
     );
   }
@@ -135,17 +158,28 @@ export function AreaLineChart({
     return padTop + plotH - ratio * plotH;
   };
 
-  const yTicks = [0, 0.333, 0.666, 1].map((t) => domainMin + t * (domainMax - domainMin));
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => domainMin + t * (domainMax - domainMin));
   const baselineY = padTop + plotH;
 
+  // Adaptive x-axis timestamps: 3 to 6 labels depending on points and width
   const xLabelIndices: number[] = [];
   if (labels.length > 0 && maxPoints > 0) {
-    if (maxPoints === 1) {
-      xLabelIndices.push(0);
-    } else if (maxPoints === 2) {
-      xLabelIndices.push(0, 1);
-    } else {
+    if (maxPoints <= 2) {
+      for (let i = 0; i < maxPoints; i++) xLabelIndices.push(i);
+    } else if (maxPoints <= 5) {
       xLabelIndices.push(0, Math.floor((maxPoints - 1) / 2), maxPoints - 1);
+    } else if (vbWidth >= 750 && maxPoints >= 8) {
+      // 5 labels: 0%, 25%, 50%, 75%, 100%
+      const step = (maxPoints - 1) / 4;
+      for (let i = 0; i <= 4; i++) {
+        xLabelIndices.push(Math.round(i * step));
+      }
+    } else {
+      // 4 labels: 0%, 33%, 66%, 100%
+      const step = (maxPoints - 1) / 3;
+      for (let i = 0; i <= 3; i++) {
+        xLabelIndices.push(Math.round(i * step));
+      }
     }
   }
 
@@ -175,41 +209,63 @@ export function AreaLineChart({
   };
 
   return (
-    <div className={cn('space-y-2', className)}>
-      {showLegend && series.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-          {series.map((s) => {
-            const isHidden = Boolean(hiddenSeries[s.id]);
-            const latest = s.data.length > 0 ? s.data[s.data.length - 1] : 0;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => toggleSeries(s.id)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-2 py-0.5 rounded border transition-colors',
-                  isHidden
-                    ? 'border-surface-border bg-surface/40 text-neutral-500 opacity-60'
-                    : 'border-surface-border bg-surface-elevated/70 text-neutral-200 hover:border-neutral-600'
-                )}
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: s.color }}
-                />
-                <span>{s.name}</span>
-                <span className="text-neutral-400 tabular-nums">{formatY(latest)}</span>
-              </button>
-            );
-          })}
+    <div className={cn('space-y-2.5', className)}>
+      {showLegend && series.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex flex-wrap items-center gap-2">
+            {series.map((s) => {
+              const isHidden = Boolean(hiddenSeries[s.id]);
+              const st = seriesStats[s.id];
+              const latestVal = s.data.length > 0 ? s.data[s.data.length - 1] : 0;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => toggleSeries(s.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border transition-all cursor-pointer',
+                    isHidden
+                      ? 'border-surface-border bg-surface/40 text-neutral-500 opacity-60'
+                      : 'border-surface-border bg-surface-elevated/80 text-neutral-200 hover:border-neutral-500 hover:text-white shadow-sm'
+                  )}
+                  title={`Toggle ${s.name} visibility`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0 shadow-sm"
+                    style={{ backgroundColor: s.color, boxShadow: `0 0 6px ${s.color}66` }}
+                  />
+                  <span className="font-medium">{s.name}:</span>
+                  <span className="text-white font-semibold tabular-nums">{formatY(latestVal)}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick stats strip when summary is enabled */}
+          {showSummaryStats && visibleSeries.length > 0 && (
+            <div className="hidden sm:flex items-center gap-2.5 text-[10px] text-neutral-400 bg-surface-elevated/50 border border-surface-border/60 px-2.5 py-1 rounded-md">
+              {visibleSeries.map((s) => {
+                const st = seriesStats[s.id];
+                if (!st) return null;
+                return (
+                  <span key={s.id} className="inline-flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: s.color }} />
+                    <span className="text-neutral-500">{s.name}</span>
+                    <span>avg: <strong className="text-neutral-200">{formatY(st.avg)}</strong></span>
+                    <span>pk: <strong className="text-amber-300">{formatY(st.max)}</strong></span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      <div className="relative w-full select-none">
+      <div className="relative w-full select-none group">
         <svg
           viewBox={`0 0 ${vbWidth} ${vbHeight}`}
-          className="w-full h-auto block overflow-visible rounded-md border border-surface-border/70 bg-black/25"
-          style={{ maxHeight: height + 36 }}
+          className="w-full h-auto block overflow-visible rounded-lg border border-surface-border bg-gradient-to-b from-black/40 to-black/20 shadow-inner"
+          style={{ minHeight: Math.min(height, 220), maxHeight: height + 60 }}
           role="img"
           aria-label={ariaLabel}
           onMouseMove={handleMouseMove}

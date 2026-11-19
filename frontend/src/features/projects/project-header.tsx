@@ -100,12 +100,12 @@ export function ProjectHeader({
               href={primaryPreviewUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-xs font-mono text-emerald-300 hover:text-emerald-200 hover:border-emerald-500/50 transition-colors shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-xs font-mono text-emerald-300 hover:text-emerald-100 hover:border-emerald-400 transition-all shadow-[0_0_12px_rgba(16,185,129,0.2)]"
               title="Open application preview in new tab"
             >
-              <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
-              <span>Preview</span>
-              <ExternalLink className="w-3 h-3" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" />
+              <span className="font-semibold">Live Preview</span>
+              <ExternalLink className="w-3 h-3 ml-0.5" />
             </a>
           )}
 
@@ -113,11 +113,11 @@ export function ProjectHeader({
           <button
             type="button"
             onClick={() => setIsShareModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-xs font-mono text-indigo-300 hover:text-indigo-200 hover:border-indigo-500/50 transition-colors shadow-sm cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 text-xs font-mono text-indigo-300 hover:text-indigo-100 hover:border-indigo-400 transition-all shadow-[0_0_12px_rgba(99,102,241,0.15)] cursor-pointer"
             title="Share preview via secure outbound tunnel"
           >
-            <Globe className="w-3 h-3 text-indigo-400" />
-            <span>Share Preview</span>
+            <Globe className="w-3.5 h-3.5 text-indigo-400" />
+            <span className="font-semibold">Share Preview</span>
           </button>
         </div>
 

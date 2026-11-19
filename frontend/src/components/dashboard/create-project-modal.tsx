@@ -1573,6 +1573,36 @@ export function CreateProjectModal({ isOpen, onClose, onCreated }: CreateProject
 
       const project = await api.projects.create(payload);
 
+      // Persist any user-edited or newly added environment variables directly into the project's secrets store
+      if (deploymentPlan?.environment && deploymentPlan.environment.length > 0) {
+        const svcNameToId = new Map<string, string>();
+        if (project.services) {
+          project.services.forEach((s) => svcNameToId.set(s.name, s.id));
+        }
+
+        for (const env of deploymentPlan.environment) {
+          if (
+            env.key &&
+            env.value &&
+            env.value !== '••••••••' &&
+            (env.active_value === 'user_edited' || env.source_file === 'manual_override' || env.source_file === 'manual_entry')
+          ) {
+            const targetSvcId = env.service_name ? svcNameToId.get(env.service_name) : undefined;
+            try {
+              await api.env.set(project.id, {
+                key: env.key.trim().toUpperCase(),
+                value: env.value,
+                is_secret: env.is_secret ?? true,
+                service_id: targetSvcId,
+                scope: (env.scope as any) || 'runtime',
+              });
+            } catch {
+              // Non-blocking save
+            }
+          }
+        }
+      }
+
       onClose();
       if (onCreated) {
         onCreated(project);
@@ -1617,7 +1647,7 @@ export function CreateProjectModal({ isOpen, onClose, onCreated }: CreateProject
           ? 'Review detected service architecture, configure build strategies and ports.'
           : 'Inspect immutable execution DAG, service classifications, endpoints, volumes, and environment provenance.'
       }
-      maxWidth="2xl"
+      maxWidth="3xl"
     >
       {error && (
         <div className="mb-4">

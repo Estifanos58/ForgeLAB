@@ -3,8 +3,11 @@ package docker
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/forgelab/backend/internal/logging"
 	"github.com/forgelab/backend/internal/models"
@@ -48,20 +51,33 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 	isSingleRedis := len(redisServices) == 1
 
 	for _, peer := range allProjectServices {
+		peerNameLower := strings.ToLower(peer.Name)
+		peerImageLower := strings.ToLower(peer.Image)
+		isPostgres := strings.Contains(peerNameLower, "postgres") || strings.Contains(peerImageLower, "postgres")
+		isRedis := strings.Contains(peerNameLower, "redis") || strings.Contains(peerImageLower, "redis") || strings.Contains(peerNameLower, "valkey") || strings.Contains(peerImageLower, "valkey")
+		isMySQL := strings.Contains(peerNameLower, "mysql") || strings.Contains(peerNameLower, "mariadb") || strings.Contains(peerImageLower, "mysql") || strings.Contains(peerImageLower, "mariadb")
+		isMongo := strings.Contains(peerNameLower, "mongo") || strings.Contains(peerImageLower, "mongo")
+
 		peerIntPort := peer.InternalPort
-		if peerIntPort <= 0 {
-			peerIntPort = 8080
+		if peerIntPort <= 0 || peerIntPort == 8080 {
+			switch {
+			case isMongo:
+				peerIntPort = 27017
+			case isPostgres:
+				peerIntPort = 5432
+			case isMySQL:
+				peerIntPort = 3306
+			case isRedis:
+				peerIntPort = 6379
+			default:
+				if peerIntPort <= 0 {
+					peerIntPort = 8080
+				}
+			}
 		}
 		upperName := strings.ToUpper(strings.ReplaceAll(peer.Name, "-", "_"))
 		svcEnv = append(svcEnv, fmt.Sprintf("%s_HOST=%s", upperName, peer.Name))
 		svcEnv = append(svcEnv, fmt.Sprintf("%s_PORT=%d", upperName, peerIntPort))
-
-		peerNameLower := strings.ToLower(peer.Name)
-		peerImageLower := strings.ToLower(peer.Image)
-		isPostgres := strings.Contains(peerNameLower, "postgres") || strings.Contains(peerImageLower, "postgres")
-		isRedis := strings.Contains(peerNameLower, "redis") || strings.Contains(peerImageLower, "redis")
-		isMySQL := strings.Contains(peerNameLower, "mysql") || strings.Contains(peerNameLower, "mariadb") || strings.Contains(peerImageLower, "mysql")
-		isMongo := strings.Contains(peerNameLower, "mongo") || strings.Contains(peerImageLower, "mongo")
 
 		// Query target peer service's own configuration and secrets (not the consumer's environment!)
 		var peerEnvMap map[string]string
@@ -74,15 +90,21 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 			peerEnvMap = make(map[string]string)
 		}
 
+		lookupVal := func(keys ...string) string {
+			for _, k := range keys {
+				if v, ok := peerEnvMap[k]; ok && v != "" && v != "[REDACTED]" {
+					return v
+				}
+				if v, ok := runtimeEnvMap[k]; ok && v != "" && v != "[REDACTED]" {
+					return v
+				}
+			}
+			return ""
+		}
+
 		if isRedis {
-			redisPass := ""
-			redisUser := ""
-			if p, ok := peerEnvMap["REDIS_PASSWORD"]; ok && p != "" && p != "[REDACTED]" {
-				redisPass = p
-			}
-			if u, ok := peerEnvMap["REDIS_USER"]; ok && u != "" && u != "[REDACTED]" {
-				redisUser = u
-			}
+			redisPass := lookupVal("REDIS_PASSWORD")
+			redisUser := lookupVal("REDIS_USER")
 			redisURLObj := &url.URL{
 				Scheme: "redis",
 				Host:   fmt.Sprintf("%s:%d", peer.Name, peerIntPort),
@@ -100,6 +122,12 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 			redactor.AddSecret(redisURL)
 
 			svcEnv = append(svcEnv, fmt.Sprintf("%s_URL=%s", upperName, redisURL))
+			if _, ok := runtimeEnvMap["REDIS_HOST"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("REDIS_HOST=%s", peer.Name))
+			}
+			if _, ok := runtimeEnvMap["REDIS_PORT"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("REDIS_PORT=%d", peerIntPort))
+			}
 			// Unambiguous selection: only set generic REDIS_URL if there is exactly 1 redis service and not explicitly overridden
 			if !hasExplicitRedisURL && isSingleRedis {
 				svcEnv = append(svcEnv, fmt.Sprintf("REDIS_URL=%s", redisURL))
@@ -109,13 +137,13 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 			pgUser := "forgelab"
 			pgPass := "forgelab_dev_password"
 			pgDB := "forgelab"
-			if u, ok := peerEnvMap["POSTGRES_USER"]; ok && u != "" && u != "[REDACTED]" {
+			if u := lookupVal("POSTGRES_USER", "PGUSER"); u != "" {
 				pgUser = u
 			}
-			if p, ok := peerEnvMap["POSTGRES_PASSWORD"]; ok && p != "" && p != "[REDACTED]" {
+			if p := lookupVal("POSTGRES_PASSWORD", "PGPASSWORD"); p != "" {
 				pgPass = p
 			}
-			if d, ok := peerEnvMap["POSTGRES_DB"]; ok && d != "" && d != "[REDACTED]" {
+			if d := lookupVal("POSTGRES_DB", "PGDATABASE"); d != "" {
 				pgDB = d
 			}
 			// Use standard library url.UserPassword to guarantee RFC-compliant percent encoding of credentials
@@ -131,24 +159,40 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 			redactor.AddSecret(dbURL)
 
 			svcEnv = append(svcEnv, fmt.Sprintf("%s_URL=%s", upperName, dbURL))
+			if upperName == "POSTGRES" {
+				svcEnv = append(svcEnv, fmt.Sprintf("POSTGRESQL_URL=%s", dbURL))
+			}
 			// Unambiguous selection: only set generic DATABASE_URL if there is exactly 1 database and not explicitly overridden
 			if !hasExplicitDatabaseURL && isSingleDB {
 				svcEnv = append(svcEnv, fmt.Sprintf("DATABASE_URL=%s", dbURL))
 				hasExplicitDatabaseURL = true
 			}
+			if _, ok := runtimeEnvMap["POSTGRES_URL"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("POSTGRES_URL=%s", dbURL))
+			}
+			if _, ok := runtimeEnvMap["PGHOST"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("PGHOST=%s", peer.Name))
+			}
+			if _, ok := runtimeEnvMap["PGPORT"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("PGPORT=%d", peerIntPort))
+			}
+			if _, ok := runtimeEnvMap["PGUSER"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("PGUSER=%s", pgUser))
+			}
+			if _, ok := runtimeEnvMap["PGDATABASE"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("PGDATABASE=%s", pgDB))
+			}
 		} else if isMySQL {
 			myUser := "root"
 			myPass := "root"
 			myDB := "forgelab"
-			if u, ok := peerEnvMap["MYSQL_USER"]; ok && u != "" && u != "[REDACTED]" {
+			if u := lookupVal("MYSQL_USER", "MYSQL_ROOT_USER"); u != "" {
 				myUser = u
 			}
-			if p, ok := peerEnvMap["MYSQL_PASSWORD"]; ok && p != "" && p != "[REDACTED]" {
-				myPass = p
-			} else if p, ok := peerEnvMap["MYSQL_ROOT_PASSWORD"]; ok && p != "" && p != "[REDACTED]" {
+			if p := lookupVal("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"); p != "" {
 				myPass = p
 			}
-			if d, ok := peerEnvMap["MYSQL_DATABASE"]; ok && d != "" && d != "[REDACTED]" {
+			if d := lookupVal("MYSQL_DATABASE"); d != "" {
 				myDB = d
 			}
 			dbURLObj := &url.URL{
@@ -165,27 +209,27 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 				svcEnv = append(svcEnv, fmt.Sprintf("DATABASE_URL=%s", dbURL))
 				hasExplicitDatabaseURL = true
 			}
+			if _, ok := runtimeEnvMap["MYSQL_HOST"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("MYSQL_HOST=%s", peer.Name))
+			}
+			if _, ok := runtimeEnvMap["MYSQL_PORT"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("MYSQL_PORT=%d", peerIntPort))
+			}
 		} else if isMongo {
-			mUser := ""
-			mPass := ""
-			mDB := ""
-			if u, ok := peerEnvMap["MONGO_INITDB_ROOT_USERNAME"]; ok && u != "" && u != "[REDACTED]" {
-				mUser = u
-			}
-			if p, ok := peerEnvMap["MONGO_INITDB_ROOT_PASSWORD"]; ok && p != "" && p != "[REDACTED]" {
-				mPass = p
-			}
-			if d, ok := peerEnvMap["MONGO_INITDB_DATABASE"]; ok && d != "" && d != "[REDACTED]" {
-				mDB = d
-			}
+			mUser := lookupVal("MONGO_INITDB_ROOT_USERNAME", "MONGO_ROOT_USERNAME", "MONGODB_USER", "MONGODB_USERNAME")
+			mPass := lookupVal("MONGO_INITDB_ROOT_PASSWORD", "MONGO_ROOT_PASSWORD", "MONGODB_PASSWORD")
+			mDB := lookupVal("MONGO_INITDB_DATABASE", "MONGODB_NAME", "MONGO_DATABASE", "MONGODB_DATABASE")
 			dbURLObj := &url.URL{
 				Scheme: "mongodb",
 				Host:   fmt.Sprintf("%s:%d", peer.Name, peerIntPort),
-				Path:   "/" + mDB,
+			}
+			if mDB != "" {
+				dbURLObj.Path = "/" + mDB
 			}
 			if mPass != "" {
 				if mUser != "" {
 					dbURLObj.User = url.UserPassword(mUser, mPass)
+					dbURLObj.RawQuery = "authSource=admin"
 				} else {
 					dbURLObj.User = url.UserPassword("", mPass)
 				}
@@ -194,9 +238,37 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 			dbURL := dbURLObj.String()
 			redactor.AddSecret(dbURL)
 			svcEnv = append(svcEnv, fmt.Sprintf("%s_URL=%s", upperName, dbURL))
+			svcEnv = append(svcEnv, fmt.Sprintf("%s_CONNECTION_STRING=%s", upperName, dbURL))
+			svcEnv = append(svcEnv, fmt.Sprintf("%s_URI=%s", upperName, dbURL))
+
+			if upperName == "MONGODB" {
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGO_URL=%s", dbURL))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGO_URI=%s", dbURL))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGO_HOST=%s", peer.Name))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGO_PORT=%d", peerIntPort))
+			} else if upperName == "MONGO" {
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_URL=%s", dbURL))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_URI=%s", dbURL))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_CONNECTION_STRING=%s", dbURL))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_HOST=%s", peer.Name))
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_PORT=%d", peerIntPort))
+			}
+
 			if !hasExplicitDatabaseURL && isSingleDB {
 				svcEnv = append(svcEnv, fmt.Sprintf("DATABASE_URL=%s", dbURL))
 				hasExplicitDatabaseURL = true
+			}
+			if _, ok := runtimeEnvMap["MONGODB_CONNECTION_STRING"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_CONNECTION_STRING=%s", dbURL))
+			}
+			if _, ok := runtimeEnvMap["MONGODB_URI"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGODB_URI=%s", dbURL))
+			}
+			if _, ok := runtimeEnvMap["MONGO_URL"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("MONGO_URL=%s", dbURL))
+			}
+			if _, ok := runtimeEnvMap["SPRING_DATA_MONGODB_URI"]; !ok {
+				svcEnv = append(svcEnv, fmt.Sprintf("SPRING_DATA_MONGODB_URI=%s", dbURL))
 			}
 		} else {
 			svcEnv = append(svcEnv, fmt.Sprintf("%s_URL=http://%s:%d", upperName, peer.Name, peerIntPort))
@@ -239,4 +311,320 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 	}
 
 	return svcEnv
+}
+
+func isLocalhostString(h string) bool {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if strings.Contains(h, ":") {
+		if sh, _, err := net.SplitHostPort(h); err == nil {
+			h = sh
+		}
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "0.0.0.0" || h == "::1" || h == "host.docker.internal"
+}
+
+// healLocalhostEnvironment inspects consumer service's runtime environment variables and rewrites any
+// loopback/localhost references pointing to peer services to the peer's actual container DNS hostname and port.
+// This prevents connection refused failures when deploying projects with local-dev configurations.
+func (e *Engine) healLocalhostEnvironment(
+	execCtx context.Context,
+	project *models.Project,
+	service *models.Service,
+	allProjectServices []*models.Service,
+	runtimeEnvMap map[string]string,
+	redactor *logging.LogRedactor,
+	logFn func(string),
+) {
+	if len(runtimeEnvMap) == 0 {
+		return
+	}
+
+	var mongoPeers []*models.Service
+	var postgresPeers []*models.Service
+	var mysqlPeers []*models.Service
+	var redisPeers []*models.Service
+	var backendPeers []*models.Service
+
+	for _, p := range allProjectServices {
+		if p.ID == service.ID {
+			continue
+		}
+		pNameLower := strings.ToLower(p.Name)
+		pImageLower := strings.ToLower(p.Image)
+
+		if strings.Contains(pNameLower, "mongo") || strings.Contains(pImageLower, "mongo") {
+			mongoPeers = append(mongoPeers, p)
+		} else if strings.Contains(pNameLower, "postgres") || strings.Contains(pImageLower, "postgres") {
+			postgresPeers = append(postgresPeers, p)
+		} else if strings.Contains(pNameLower, "mysql") || strings.Contains(pNameLower, "mariadb") || strings.Contains(pImageLower, "mysql") || strings.Contains(pImageLower, "mariadb") {
+			mysqlPeers = append(mysqlPeers, p)
+		} else if strings.Contains(pNameLower, "redis") || strings.Contains(pImageLower, "redis") || strings.Contains(pNameLower, "valkey") || strings.Contains(pImageLower, "valkey") {
+			redisPeers = append(redisPeers, p)
+		}
+		if p.Role == models.RoleBackend {
+			backendPeers = append(backendPeers, p)
+		}
+	}
+
+	peerEnvCache := make(map[uuid.UUID]map[string]string)
+	getPeerEnv := func(p *models.Service) map[string]string {
+		if env, ok := peerEnvCache[p.ID]; ok {
+			return env
+		}
+		m := make(map[string]string)
+		if e.secretService != nil {
+			if decrypted, _, err := e.secretService.GetDecryptedEnvMap(execCtx, project.ID, &p.ID, models.EnvScopeRuntime); err == nil && len(decrypted) > 0 {
+				m = decrypted
+			}
+		}
+		peerEnvCache[p.ID] = m
+		return m
+	}
+
+	getPeerPort := func(p *models.Service, defaultPort int) int {
+		if p.InternalPort > 0 && p.InternalPort != 8080 {
+			return p.InternalPort
+		}
+		return defaultPort
+	}
+
+	for k, v := range runtimeEnvMap {
+		trimmedV := strings.TrimSpace(v)
+		if trimmedV == "" || trimmedV == "[REDACTED]" {
+			continue
+		}
+
+		// 1. URL auto-healing
+		if strings.Contains(trimmedV, "://") {
+			u, err := url.Parse(trimmedV)
+			if err == nil && isLocalhostString(u.Hostname()) {
+				scheme := strings.ToLower(u.Scheme)
+				switch {
+				case (scheme == "mongodb" || scheme == "mongodb+srv") && len(mongoPeers) > 0:
+					mp := mongoPeers[0]
+					mpPort := getPeerPort(mp, 27017)
+					mpEnv := getPeerEnv(mp)
+					mUser := mpEnv["MONGO_INITDB_ROOT_USERNAME"]
+					if mUser == "" {
+						mUser = mpEnv["MONGO_ROOT_USERNAME"]
+					}
+					if mUser == "" {
+						mUser = mpEnv["MONGODB_USER"]
+					}
+					if mUser == "" {
+						mUser = mpEnv["MONGODB_USERNAME"]
+					}
+					mPass := mpEnv["MONGO_INITDB_ROOT_PASSWORD"]
+					if mPass == "" {
+						mPass = mpEnv["MONGO_ROOT_PASSWORD"]
+					}
+					if mPass == "" {
+						mPass = mpEnv["MONGODB_PASSWORD"]
+					}
+					mDB := mpEnv["MONGO_INITDB_DATABASE"]
+					if mDB == "" {
+						mDB = mpEnv["MONGODB_NAME"]
+					}
+					if mDB == "" {
+						mDB = mpEnv["MONGO_DATABASE"]
+					}
+					if mDB == "" {
+						mDB = mpEnv["MONGODB_DATABASE"]
+					}
+
+					u.Host = fmt.Sprintf("%s:%d", mp.Name, mpPort)
+					if u.User == nil && mPass != "" {
+						if mUser != "" {
+							u.User = url.UserPassword(mUser, mPass)
+						} else {
+							u.User = url.UserPassword("", mPass)
+						}
+					}
+					if mPass != "" && !strings.Contains(u.RawQuery, "authSource") {
+						if u.RawQuery != "" {
+							u.RawQuery += "&authSource=admin"
+						} else {
+							u.RawQuery = "authSource=admin"
+						}
+					}
+					if (u.Path == "" || u.Path == "/") && mDB != "" {
+						u.Path = "/" + mDB
+					}
+					newVal := u.String()
+					runtimeEnvMap[k] = newVal
+					if redactor != nil {
+						redactor.AddSecret(newVal)
+						if mPass != "" {
+							redactor.AddSecret(mPass)
+						}
+					}
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, mp.Name))
+					}
+
+				case (scheme == "postgres" || scheme == "postgresql") && len(postgresPeers) > 0:
+					pp := postgresPeers[0]
+					ppPort := getPeerPort(pp, 5432)
+					ppEnv := getPeerEnv(pp)
+					pgUser := ppEnv["POSTGRES_USER"]
+					if pgUser == "" {
+						pgUser = ppEnv["PGUSER"]
+					}
+					if pgUser == "" {
+						pgUser = "forgelab"
+					}
+					pgPass := ppEnv["POSTGRES_PASSWORD"]
+					if pgPass == "" {
+						pgPass = ppEnv["PGPASSWORD"]
+					}
+					if pgPass == "" {
+						pgPass = "forgelab_dev_password"
+					}
+					pgDB := ppEnv["POSTGRES_DB"]
+					if pgDB == "" {
+						pgDB = ppEnv["PGDATABASE"]
+					}
+					if pgDB == "" {
+						pgDB = "forgelab"
+					}
+
+					u.Host = fmt.Sprintf("%s:%d", pp.Name, ppPort)
+					if u.User == nil && pgPass != "" {
+						u.User = url.UserPassword(pgUser, pgPass)
+					}
+					if (u.Path == "" || u.Path == "/") && pgDB != "" {
+						u.Path = "/" + pgDB
+					}
+					newVal := u.String()
+					runtimeEnvMap[k] = newVal
+					if redactor != nil {
+						redactor.AddSecret(newVal)
+						if pgPass != "" {
+							redactor.AddSecret(pgPass)
+						}
+					}
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, pp.Name))
+					}
+
+				case (scheme == "mysql" || scheme == "mariadb") && len(mysqlPeers) > 0:
+					myP := mysqlPeers[0]
+					myPort := getPeerPort(myP, 3306)
+					myEnv := getPeerEnv(myP)
+					myUser := myEnv["MYSQL_USER"]
+					if myUser == "" {
+						myUser = myEnv["MYSQL_ROOT_USER"]
+					}
+					if myUser == "" {
+						myUser = "root"
+					}
+					myPass := myEnv["MYSQL_PASSWORD"]
+					if myPass == "" {
+						myPass = myEnv["MYSQL_ROOT_PASSWORD"]
+					}
+					if myPass == "" {
+						myPass = "root"
+					}
+					myDB := myEnv["MYSQL_DATABASE"]
+					if myDB == "" {
+						myDB = "forgelab"
+					}
+
+					u.Host = fmt.Sprintf("%s:%d", myP.Name, myPort)
+					if u.User == nil && myPass != "" {
+						u.User = url.UserPassword(myUser, myPass)
+					}
+					if (u.Path == "" || u.Path == "/") && myDB != "" {
+						u.Path = "/" + myDB
+					}
+					newVal := u.String()
+					runtimeEnvMap[k] = newVal
+					if redactor != nil {
+						redactor.AddSecret(newVal)
+						if myPass != "" {
+							redactor.AddSecret(myPass)
+						}
+					}
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, myP.Name))
+					}
+
+				case (scheme == "redis" || scheme == "rediss") && len(redisPeers) > 0:
+					rp := redisPeers[0]
+					rpPort := getPeerPort(rp, 6379)
+					rpEnv := getPeerEnv(rp)
+					redisPass := rpEnv["REDIS_PASSWORD"]
+					u.Host = fmt.Sprintf("%s:%d", rp.Name, rpPort)
+					if u.User == nil && redisPass != "" {
+						u.User = url.UserPassword("", redisPass)
+					}
+					newVal := u.String()
+					runtimeEnvMap[k] = newVal
+					if redactor != nil {
+						redactor.AddSecret(newVal)
+					}
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, rp.Name))
+					}
+
+				case (scheme == "http" || scheme == "https") && len(backendPeers) > 0:
+					if k == "BACKEND_URL" || k == "BACKEND_INTERNAL_URL" || k == "API_INTERNAL_URL" {
+						bp := backendPeers[0]
+						bpPort := getPeerPort(bp, 8080)
+						u.Host = fmt.Sprintf("%s:%d", bp.Name, bpPort)
+						newVal := u.String()
+						runtimeEnvMap[k] = newVal
+						if logFn != nil {
+							logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, bp.Name))
+						}
+					}
+				}
+			}
+			continue
+		}
+
+		// 2. Hostname variable auto-healing
+		if isLocalhostString(trimmedV) {
+			upperK := strings.ToUpper(k)
+			switch {
+			case (upperK == "MONGO_HOST" || upperK == "MONGODB_HOST") && len(mongoPeers) > 0:
+				runtimeEnvMap[k] = mongoPeers[0].Name
+				if logFn != nil {
+					logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, mongoPeers[0].Name))
+				}
+			case (upperK == "PGHOST" || upperK == "POSTGRES_HOST") && len(postgresPeers) > 0:
+				runtimeEnvMap[k] = postgresPeers[0].Name
+				if logFn != nil {
+					logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, postgresPeers[0].Name))
+				}
+			case upperK == "MYSQL_HOST" && len(mysqlPeers) > 0:
+				runtimeEnvMap[k] = mysqlPeers[0].Name
+				if logFn != nil {
+					logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, mysqlPeers[0].Name))
+				}
+			case upperK == "REDIS_HOST" && len(redisPeers) > 0:
+				runtimeEnvMap[k] = redisPeers[0].Name
+				if logFn != nil {
+					logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, redisPeers[0].Name))
+				}
+			case upperK == "DB_HOST" || upperK == "DATABASE_HOST":
+				if len(mongoPeers) == 1 && len(postgresPeers) == 0 && len(mysqlPeers) == 0 {
+					runtimeEnvMap[k] = mongoPeers[0].Name
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, mongoPeers[0].Name))
+					}
+				} else if len(postgresPeers) == 1 && len(mongoPeers) == 0 && len(mysqlPeers) == 0 {
+					runtimeEnvMap[k] = postgresPeers[0].Name
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, postgresPeers[0].Name))
+					}
+				} else if len(mysqlPeers) == 1 && len(mongoPeers) == 0 && len(postgresPeers) == 0 {
+					runtimeEnvMap[k] = mysqlPeers[0].Name
+					if logFn != nil {
+						logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, mysqlPeers[0].Name))
+					}
+				}
+			}
+		}
+	}
 }

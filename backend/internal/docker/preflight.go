@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 
 	"github.com/forgelab/backend/internal/discovery"
+	"github.com/forgelab/backend/internal/envparser"
 	"github.com/forgelab/backend/internal/models"
 	"github.com/forgelab/backend/internal/security"
 	"github.com/forgelab/backend/internal/services"
@@ -48,6 +50,7 @@ type PreflightOptions struct {
 	ServicesMap         map[string]*models.Service
 	PathValidator       *security.PathValidator
 	SourceService       *services.SourceService
+	SecretService       *services.SecretService
 	DockerClient        client.APIClient
 	IsServiceDeployment bool
 }
@@ -462,6 +465,37 @@ func ValidateDeploymentPreflight(ctx context.Context, opts PreflightOptions) err
 					Field:       "volumes",
 					Message:     err.Error(),
 					Err:         err,
+				}
+			}
+		}
+
+		// F. Environment variable validation: ensures required variables (e.g. ${VAR:?error}) are present
+		if opts.SecretService != nil && opts.Project != nil {
+			var envMap map[string]string
+			if len(sd.EnvSnapshot) > 0 {
+				em, _, err := opts.SecretService.GetEnvMapFromSnapshot(sd.EnvSnapshot, "")
+				if err == nil {
+					envMap = em
+				}
+			} else {
+				var svcID *uuid.UUID
+				if svc != nil {
+					svcID = &svc.ID
+				}
+				em, _, err := opts.SecretService.GetDecryptedEnvMap(ctx, opts.Project.ID, svcID, "")
+				if err == nil {
+					envMap = em
+				}
+			}
+
+			if len(envMap) > 0 {
+				if _, err := envparser.ResolveEnvMap(envMap, true); err != nil {
+					return &PreflightValidationError{
+						ServiceName: sd.ServiceName,
+						Field:       "environment",
+						Message:     err.Error(),
+						Err:         err,
+					}
 				}
 			}
 		}

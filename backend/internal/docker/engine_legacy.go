@@ -25,6 +25,7 @@ import (
 	"github.com/forgelab/backend/internal/agent"
 	"github.com/forgelab/backend/internal/detector"
 	"github.com/forgelab/backend/internal/discovery"
+	"github.com/forgelab/backend/internal/envparser"
 	"github.com/forgelab/backend/internal/logging"
 	"github.com/forgelab/backend/internal/models"
 	"github.com/forgelab/backend/internal/tararchive"
@@ -603,9 +604,15 @@ func (e *Engine) executeLegacySingleContainerDeployment(ctx context.Context, dep
 		}
 	}
 
+	if len(envMap) > 0 {
+		if resolved, err := envparser.ResolveEnvMap(envMap, false); err == nil {
+			envMap = resolved
+		}
+	}
+
 	envSlice := make([]string, 0, len(envMap)+1)
 	for k, v := range envMap {
-		envSlice = append(envSlice, fmt.Sprintf("%s=%s", k, v))
+		envSlice = append(envSlice, fmt.Sprintf("%s=%s", k, envparser.UnescapeDoubleDollar(v)))
 	}
 	envSlice = append(envSlice, fmt.Sprintf("PORT=%d", intPort))
 

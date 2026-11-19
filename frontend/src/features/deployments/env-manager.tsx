@@ -22,6 +22,9 @@ import {
   AlertTriangle,
   Info,
   Sparkles,
+  Pencil,
+  Search,
+  X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils/cn';
 
@@ -51,6 +54,19 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
   // Reveal / Copied State per var id
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Search Filter
+  const [filterSearch, setFilterSearch] = useState('');
+
+  // Edit Mode State
+  const [editingVarId, setEditingVarId] = useState<string | null>(null);
+  const [editKey, setEditKey] = useState('');
+  const [editValue, setEditValue] = useState('');
+  const [editIsSecret, setEditIsSecret] = useState(true);
+  const [editScope, setEditScope] = useState<'runtime' | 'build' | 'both'>('runtime');
+  const [editServiceId, setEditServiceId] = useState<string>('project');
+  const [editSaving, setEditSaving] = useState(false);
+  const [showEditPassword, setShowEditPassword] = useState(false);
 
   const loadEnvVars = async () => {
     try {
@@ -101,16 +117,78 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
     return overrides;
   }, [envVars]);
 
-  // Filtered variables based on active tab
+  // Filtered variables based on active tab and search filter
   const filteredVars = useMemo(() => {
-    if (activeFilter === 'all') {
-      return envVars;
-    }
+    let list = envVars;
     if (activeFilter === 'project') {
-      return envVars.filter((v) => !v.service_id);
+      list = envVars.filter((v) => !v.service_id);
+    } else if (activeFilter !== 'all') {
+      list = envVars.filter((v) => v.service_id === activeFilter);
     }
-    return envVars.filter((v) => v.service_id === activeFilter);
-  }, [envVars, activeFilter]);
+
+    if (filterSearch.trim()) {
+      const q = filterSearch.trim().toLowerCase();
+      list = list.filter((v) => {
+        const matchesKey = v.key.toLowerCase().includes(q);
+        const matchesVal = v.value ? v.value.toLowerCase().includes(q) : false;
+        const svcName = v.service_id ? serviceMap.get(v.service_id)?.name.toLowerCase() : '';
+        const matchesSvc = svcName ? svcName.includes(q) : false;
+        return matchesKey || matchesVal || matchesSvc;
+      });
+    }
+
+    return list;
+  }, [envVars, activeFilter, filterSearch, serviceMap]);
+
+  const startEditing = (v: EnvVar) => {
+    setEditingVarId(v.id);
+    setEditKey(v.key);
+    setEditValue(v.value);
+    setEditIsSecret(v.is_secret);
+    setEditScope(v.scope || 'runtime');
+    setEditServiceId(v.service_id || 'project');
+    setShowEditPassword(false);
+  };
+
+  const cancelEditing = () => {
+    setEditingVarId(null);
+    setEditSaving(false);
+  };
+
+  const handleSaveEdit = async (originalVar: EnvVar) => {
+    if (!editKey.trim() || !editValue) return;
+
+    setEditSaving(true);
+    setError(null);
+
+    const targetServiceId = editServiceId === 'project' ? null : editServiceId;
+    const cleanKey = editKey.trim().toUpperCase();
+
+    try {
+      await api.env.set(projectId, {
+        key: cleanKey,
+        value: editValue,
+        is_secret: editIsSecret,
+        service_id: targetServiceId,
+        scope: editScope,
+      });
+
+      // If key was renamed or target service changed, delete the old entry
+      const oldServiceId = originalVar.service_id || null;
+      const keyRenamed = cleanKey !== originalVar.key;
+      const serviceChanged = targetServiceId !== oldServiceId;
+      if (keyRenamed || serviceChanged) {
+        await api.env.delete(projectId, originalVar.key, originalVar.service_id || undefined);
+      }
+
+      setEditingVarId(null);
+      await loadEnvVars();
+    } catch (err: any) {
+      setError(err.message || 'Failed to update environment variable');
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -388,6 +466,27 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
           </div>
         </div>
 
+        {/* Quick Search & Filter */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
+          <input
+            type="text"
+            placeholder="Search environment variables by key, value, or service name..."
+            value={filterSearch}
+            onChange={(e) => setFilterSearch(e.target.value)}
+            className="w-full h-8 pl-8.5 pr-8 rounded-md border border-surface-border bg-surface-elevated/50 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-neutral-500"
+          />
+          {filterSearch && (
+            <button
+              type="button"
+              onClick={() => setFilterSearch('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
         {/* Variables Table / List */}
         {loading ? (
           <div className="p-6 text-center text-xs text-neutral-500 font-mono">
@@ -395,7 +494,9 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
           </div>
         ) : filteredVars.length === 0 ? (
           <div className="p-8 text-center text-xs text-neutral-500 rounded-md border border-surface-border bg-surface">
-            {activeFilter === 'project'
+            {filterSearch.trim()
+              ? `No environment variables matched "${filterSearch}".`
+              : activeFilter === 'project'
               ? 'No project default environment variables configured.'
               : activeFilter === 'all'
               ? 'No environment variables configured yet.'
@@ -404,10 +505,122 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
         ) : (
           <div className="rounded-md border border-surface-border bg-surface divide-y divide-surface-border overflow-hidden">
             {filteredVars.map((v) => {
+              const isEditing = editingVarId === v.id;
               const isRevealed = Boolean(revealedIds[v.id]);
               const isCopied = copiedId === v.id;
               const svc = v.service_id ? serviceMap.get(v.service_id) : null;
               const isOverriding = Boolean(v.service_id && overriddenGlobalKeys.has(v.key));
+
+              if (isEditing) {
+                return (
+                  <div key={v.id} className="p-4 bg-surface-elevated/80 border-l-2 border-emerald-500 space-y-3.5 font-mono text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 font-bold text-white">
+                        <Pencil className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Edit Environment Variable: {v.key}</span>
+                      </span>
+                      <span className="text-[10px] text-neutral-400 font-sans">
+                        Changes apply to next deployment
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-neutral-400 uppercase tracking-wider block">Target Level</label>
+                        <select
+                          value={editServiceId}
+                          onChange={(e) => setEditServiceId(e.target.value)}
+                          className="w-full h-8 px-2.5 rounded border border-surface-border bg-surface text-xs font-mono text-white focus:outline-none focus:border-neutral-500"
+                        >
+                          <option value="project">Project Default (All Services)</option>
+                          {services.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              Service: {s.name} ({s.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-neutral-400 uppercase tracking-wider block">Injection Scope</label>
+                        <select
+                          value={editScope}
+                          onChange={(e) => setEditScope(e.target.value as any)}
+                          className="w-full h-8 px-2.5 rounded border border-surface-border bg-surface text-xs font-mono text-white focus:outline-none focus:border-neutral-500"
+                        >
+                          <option value="runtime">Runtime Only (Container runtime)</option>
+                          <option value="build">Build Time Only (Docker build args)</option>
+                          <option value="both">Both (Build-time & Runtime)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-neutral-400 uppercase tracking-wider block">Variable Key</label>
+                        <Input
+                          value={editKey}
+                          onChange={(e) => setEditKey(e.target.value)}
+                          className="font-mono text-xs uppercase h-8"
+                          required
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-neutral-400 uppercase tracking-wider block">Variable Value</label>
+                        <div className="relative">
+                          <Input
+                            type={editIsSecret && !showEditPassword ? 'password' : 'text'}
+                            value={editValue}
+                            onChange={(e) => setEditValue(e.target.value)}
+                            className="font-mono text-xs h-8 pr-8"
+                            required
+                          />
+                          {editIsSecret && (
+                            <button
+                              type="button"
+                              onClick={() => setShowEditPassword((prev) => !prev)}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                              title={showEditPassword ? 'Mask value' : 'Reveal value'}
+                            >
+                              {showEditPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-surface-border/60">
+                      <label className="flex items-center gap-2 text-xs text-neutral-400 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={editIsSecret}
+                          onChange={(e) => setEditIsSecret(e.target.checked)}
+                          className="rounded bg-surface border-surface-border text-emerald-500 focus:ring-0"
+                        />
+                        <span className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                          <Lock className="w-3 h-3 text-neutral-400" />
+                          <span>AES-256-GCM Encrypted Secret</span>
+                        </span>
+                      </label>
+
+                      <div className="flex items-center gap-2">
+                        <Button type="button" size="sm" variant="ghost" onClick={cancelEditing} disabled={editSaving} className="h-7 text-xs">
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          loading={editSaving}
+                          onClick={() => handleSaveEdit(v)}
+                          className="h-7 text-xs px-3"
+                        >
+                          Save Changes
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <div
@@ -470,11 +683,21 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
 
                   {/* Actions */}
                   <div className="flex items-center gap-1 shrink-0 self-end sm:self-auto">
+                    {/* Edit Button */}
+                    <button
+                      type="button"
+                      onClick={() => startEditing(v)}
+                      className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors cursor-pointer"
+                      title={`Edit ${v.key}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+
                     {v.is_secret && (
                       <button
                         type="button"
                         onClick={() => toggleReveal(v.id)}
-                        className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors"
+                        className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors cursor-pointer"
                         title={isRevealed ? 'Mask value' : 'Reveal value'}
                       >
                         {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -484,7 +707,7 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
                     <button
                       type="button"
                       onClick={() => handleCopy(v.id, v.value)}
-                      className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors"
+                      className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-surface-elevated transition-colors cursor-pointer"
                       title="Copy value"
                     >
                       {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
@@ -493,7 +716,7 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
                     <button
                       type="button"
                       onClick={() => handleDelete(v)}
-                      className="p-1.5 rounded text-neutral-400 hover:text-red-400 hover:bg-surface-elevated transition-colors"
+                      className="p-1.5 rounded text-neutral-400 hover:text-red-400 hover:bg-surface-elevated transition-colors cursor-pointer"
                       title={`Delete ${v.key}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
