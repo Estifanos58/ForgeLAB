@@ -709,12 +709,27 @@ type EnvironmentVariable struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
+// EnvScope represents the visibility and execution scope of an environment variable.
+type EnvScope = string
+
 // Environment variable scope constants
 const (
-	EnvScopeRuntime = "runtime"
-	EnvScopeBuild   = "build"
-	EnvScopeBoth    = "both"
+	EnvScopeRuntime EnvScope = "runtime"
+	EnvScopeBuild   EnvScope = "build"
+	EnvScopeBoth    EnvScope = "both"
 )
+
+// IsFrontendBuildVariable reports whether an environment variable key is embedded into
+// client-side JavaScript bundles at build time (e.g. Next.js, Vite, Create React App, Nuxt, Gatsby).
+func IsFrontendBuildVariable(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	return strings.HasPrefix(upper, "NEXT_PUBLIC_") ||
+		strings.HasPrefix(upper, "VITE_") ||
+		strings.HasPrefix(upper, "REACT_APP_") ||
+		strings.HasPrefix(upper, "NUXT_PUBLIC_") ||
+		strings.HasPrefix(upper, "GATSBY_") ||
+		strings.HasPrefix(upper, "PUBLIC_")
+}
 
 // DeploymentLog represents a single log entry for a deployment or service deployment.
 type DeploymentLog struct {

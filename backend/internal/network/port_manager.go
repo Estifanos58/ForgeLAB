@@ -8,10 +8,11 @@ import (
 
 // PortManager handles dynamic host port allocation for deployed applications.
 type PortManager struct {
-	mu        sync.Mutex
-	startPort int
-	endPort   int
-	usedPorts map[int]bool
+	mu                sync.Mutex
+	startPort         int
+	endPort           int
+	lastAllocatedPort int
+	usedPorts         map[int]bool
 }
 
 func NewPortManager(startPort, endPort int) *PortManager {
@@ -22,18 +23,32 @@ func NewPortManager(startPort, endPort int) *PortManager {
 		endPort = 60000
 	}
 	return &PortManager{
-		startPort: startPort,
-		endPort:   endPort,
-		usedPorts: make(map[int]bool),
+		startPort:         startPort,
+		endPort:           endPort,
+		lastAllocatedPort: startPort - 1,
+		usedPorts:         make(map[int]bool),
 	}
 }
 
 // AllocatePort finds and reserves an available TCP port on the host.
+// It uses a round-robin cursor to distribute port allocations and prevent collisions
+// when multiple services or containers are deployed sequentially or concurrently.
 func (pm *PortManager) AllocatePort() (int, error) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
-	for port := pm.startPort; port <= pm.endPort; port++ {
+	totalPorts := pm.endPort - pm.startPort + 1
+	if totalPorts <= 0 {
+		return 0, fmt.Errorf("invalid port range %d-%d", pm.startPort, pm.endPort)
+	}
+
+	for i := 0; i < totalPorts; i++ {
+		pm.lastAllocatedPort++
+		if pm.lastAllocatedPort > pm.endPort || pm.lastAllocatedPort < pm.startPort {
+			pm.lastAllocatedPort = pm.startPort
+		}
+		port := pm.lastAllocatedPort
+
 		if pm.usedPorts[port] {
 			continue
 		}

@@ -454,6 +454,15 @@ These are identified codebase behaviors that require investigation and resolutio
   - Context-Aware Worker Retries: Replaced blocking sleeps in `redis_queue_worker.go` with context-aware `select` listening to `workerCtx.Done()`, unblocking workers within <100ms on cancellation.
   - Rate Limit Fallback Observability: Added atomic `FallbackCount()`, structured warning logs, and observability hooks when Redis rate limiting falls back to in-memory fixed-window storage.
 
+### 63. Unified Ingress Data Plane, Loopback Resolution Mismatch & Same-Origin `/api` Routing (`RESOLVED IN ARCHITECTURE`)
+- **Location:** [`docker-compose.yml`](../docker-compose.yml), [`infra/caddy/Caddyfile`](../infra/caddy/Caddyfile), [`backend/internal/docker/engine_connection.go`](../backend/internal/docker/engine_connection.go), [`backend/internal/docker/engine_service_deploy.go`](../backend/internal/docker/engine_service_deploy.go), [`backend/internal/docker/engine_networks.go`](../backend/internal/docker/engine_networks.go), [`backend/internal/tunnel/response_normalizer.go`](../backend/internal/tunnel/response_normalizer.go), [`backend/internal/tunnel/local_router.go`](../backend/internal/tunnel/local_router.go), [`backend/internal/tunnel/share_router.go`](../backend/internal/tunnel/share_router.go), [`backend/internal/services/domain_service.go`](../backend/internal/services/domain_service.go)
+- **Resolution:**
+  - Dedicated Ingress Data Plane: Defined isolated `forgelab-ingress-net` network with Caddy reverse proxy attached to both control and ingress networks. Exposed application containers join `forgelab-ingress-net` with container aliases (`forgelab-app-<id>`, `forgelab-app-<proj[:8]>-<name>`). Control plane containers (`backend`, `postgres`, `redis`) remain strictly on the control network, preserving Invariants 4 & 6.
+  - Eliminated Loopback HostPort Mismatch: In Docker environments, Caddy routes directly to the container alias on `forgelab-ingress-net` at `service.InternalPort`, completely resolving the issue where loopback-bound host ports were unreachable from containerized ingress proxies.
+  - Same-Origin `/api` by Default: Browser-facing variables (`NEXT_PUBLIC_API_URL`, `VITE_API_URL`, `API_URL`) default to relative same-origin `"/api"`. `healLocalhostEnvironment` auto-heals localhost targets to same-origin paths, ensuring shared links work from any remote visitor device without targeting the visitor's local machine.
+  - Consistent Public Sharing Routers: `LocalRouter` and `ShareScopedRouter` now share identical `StripPrefix`, `Location` redirect header rewriting (re-mapping internal host/port to `https://<publicHost>`), and `Set-Cookie` domain sanitization logic.
+
+
 
 ---
 

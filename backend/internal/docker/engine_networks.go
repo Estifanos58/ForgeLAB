@@ -9,6 +9,22 @@ import (
 	"github.com/moby/moby/client"
 )
 
+// IngressNetworkName defines the isolated Docker network name used for ingress data plane traffic.
+// Public application services attach to this network to receive external traffic without attaching
+// the privileged ForgeLAB control plane to tenant networks.
+const IngressNetworkName = "forgelab-ingress-net"
+
+// EnsureIngressNetwork creates the isolated ingress data plane network if it does not already exist.
+func (e *Engine) EnsureIngressNetwork(ctx context.Context) error {
+	return e.EnsureNetworkWithOptions(ctx, IngressNetworkName, NetworkEnsureOptions{
+		Driver: "bridge",
+		Labels: map[string]string{
+			"forgelab.system":  "ingress",
+			"forgelab.network": IngressNetworkName,
+		},
+	})
+}
+
 // NetworkEnsureOptions specifies configuration parameters when ensuring a Docker network.
 type NetworkEnsureOptions struct {
 	Labels   map[string]string

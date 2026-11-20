@@ -12,6 +12,11 @@
 		respond "ok" 200
 	}
 
+	@internal_ingress header X-ForgeLAB-Upstream *
+	handle @internal_ingress {
+		reverse_proxy {http.request.header.X-ForgeLAB-Upstream}
+	}
+
 	handle {
 		respond "ForgeLAB reverse proxy ready (no custom domain matched)" 404
 	}

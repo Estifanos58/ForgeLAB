@@ -24,15 +24,19 @@ var (
 )
 
 type EnvVarResponse struct {
-	ID        uuid.UUID  `json:"id"`
-	ProjectID uuid.UUID  `json:"project_id"`
-	ServiceID *uuid.UUID `json:"service_id,omitempty"`
-	Key       string     `json:"key"`
-	Value     string     `json:"value"` // Masked if secret: "••••••••"
-	IsSecret  bool       `json:"is_secret"`
-	Scope     string     `json:"scope"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID                uuid.UUID  `json:"id"`
+	ProjectID         uuid.UUID  `json:"project_id"`
+	ServiceID         *uuid.UUID `json:"service_id,omitempty"`
+	Key               string     `json:"key"`
+	Value             string     `json:"value"` // Masked if secret: "••••••••"
+	IsSecret          bool       `json:"is_secret"`
+	Scope             string     `json:"scope"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	RequiresRedeploy  bool       `json:"requires_redeploy,omitempty"`
+	RequiresRebuild   bool       `json:"requires_rebuild,omitempty"`
+	RedeployTriggered bool       `json:"redeploy_triggered,omitempty"`
+	DeploymentID      *uuid.UUID `json:"deployment_id,omitempty"`
 }
 
 type SetEnvVarInput struct {
@@ -41,6 +45,7 @@ type SetEnvVarInput struct {
 	IsSecret  bool       `json:"is_secret"`
 	ServiceID *uuid.UUID `json:"service_id,omitempty"`
 	Scope     string     `json:"scope,omitempty"` // "runtime", "build", "both"
+	Redeploy  bool       `json:"redeploy,omitempty"`
 }
 
 type SecretService struct {
@@ -100,6 +105,9 @@ func (s *SecretService) SetEnvVar(ctx context.Context, projectID, ownerID uuid.U
 	scope := input.Scope
 	if scope == "" {
 		scope = models.EnvScopeRuntime
+	}
+	if models.IsFrontendBuildVariable(input.Key) && (input.Scope == "" || input.Scope == models.EnvScopeRuntime) {
+		scope = models.EnvScopeBoth
 	}
 
 	now := time.Now()
@@ -510,10 +518,7 @@ func (s *SecretService) GetBuildVariables(ctx context.Context, projectID uuid.UU
 			if entry.IsSecret {
 				allSecretValues = append(allSecretValues, entry.Value)
 			}
-			isFrontendPublic := strings.HasPrefix(entry.Key, "NEXT_PUBLIC_") ||
-				strings.HasPrefix(entry.Key, "VITE_") ||
-				strings.HasPrefix(entry.Key, "REACT_APP_") ||
-				strings.HasPrefix(entry.Key, "PUBLIC_")
+			isFrontendPublic := models.IsFrontendBuildVariable(entry.Key)
 			if entry.Scope != models.EnvScopeBoth && entry.Scope != models.EnvScopeBuild && !isFrontendPublic {
 				continue
 			}

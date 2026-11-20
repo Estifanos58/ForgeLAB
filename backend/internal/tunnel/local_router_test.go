@@ -266,4 +266,50 @@ func TestLocalRouter_RoutingAndSecurity(t *testing.T) {
 		assert.False(t, router.isForbiddenUpstream("http://172.19.0.5:8080"))
 		assert.False(t, router.isForbiddenUpstream("http://10.0.1.25:8080"))
 	})
+
+	t.Run("StripPrefix and header normalization", func(t *testing.T) {
+		apiServerHitPath := ""
+		apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			apiServerHitPath = r.URL.Path
+			w.Header().Set("Location", "http://127.0.0.1:8080/login")
+			w.Header().Add("Set-Cookie", "session=token; Domain=localhost; Path=/")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer apiServer.Close()
+
+		apiSvcID := uuid.New()
+		serviceLookup.services[apiSvcID] = &models.Service{
+			ID:        apiSvcID,
+			ProjectID: projectID,
+			Name:      "api-stripped",
+			Role:      models.RoleBackend,
+			Status:    models.ServiceStatusRunning,
+		}
+		upstreamResolver.targets[apiSvcID] = apiServer.URL
+
+		share.RouteMappings = append([]models.RouteMapping{{
+			PathPrefix:  "/v2",
+			ServiceID:   apiSvcID,
+			StripPrefix: true,
+		}}, share.RouteMappings...)
+		defer func() {
+			share.RouteMappings = share.RouteMappings[1:]
+		}()
+
+		clientConn, serverConn := net.Pipe()
+		go router.HandleStream(serverConn)
+
+		req := "GET /v2/items/123 HTTP/1.1\r\nHost: share-abc.preview.local\r\n\r\n"
+		_, err := clientConn.Write([]byte(req))
+		require.NoError(t, err)
+
+		resp, err := http.ReadResponse(bufio.NewReader(clientConn), nil)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+
+		assert.Equal(t, http.StatusFound, resp.StatusCode)
+		assert.Equal(t, "/items/123", apiServerHitPath, "StripPrefix MUST strip /v2 from incoming request path")
+		assert.Equal(t, "https://share-abc.preview.local/v2/login", resp.Header.Get("Location"), "Internal redirect MUST be rewritten to public host and re-prefixed")
+		assert.NotContains(t, resp.Header.Get("Set-Cookie"), "Domain=localhost", "Internal domain attribute MUST be sanitized")
+	})
 }

@@ -277,27 +277,25 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 		if peer.Role == models.RoleBackend {
 			svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_INTERNAL_URL=http://%s:%d", peer.Name, peerIntPort))
 			if service.Role == models.RoleFrontend {
-				// Browser-side frontend requests MUST NEVER depend on private Docker DNS names!
-				browserURL := ""
-				if peer.PreviewURL != nil && *peer.PreviewURL != "" {
-					browserURL = *peer.PreviewURL
-				} else if peer.CustomDomain != nil && *peer.CustomDomain != "" {
+				// Browser-facing frontend requests default to same-origin "/api" unless a dedicated custom domain
+				// or distinct preview URL is explicitly bound to the peer.
+				// Same-origin "/api" completely eliminates CORS requirements and ensures shared applications work
+				// seamlessly from any remote device without targeting the visitor's localhost.
+				browserURL := "/api"
+				if peer.CustomDomain != nil && *peer.CustomDomain != "" {
 					browserURL = fmt.Sprintf("https://%s", *peer.CustomDomain)
-				} else if peer.HostPort != nil && *peer.HostPort > 0 {
-					host := e.GetPublicHost()
-					browserURL = fmt.Sprintf("http://%s:%d", host, *peer.HostPort)
+				} else if peer.PreviewURL != nil && *peer.PreviewURL != "" && (service.PreviewURL == nil || *service.PreviewURL != *peer.PreviewURL) {
+					browserURL = *peer.PreviewURL
 				}
 
-				if browserURL != "" {
-					if _, ok := runtimeEnvMap["NEXT_PUBLIC_API_URL"]; !ok {
-						svcEnv = append(svcEnv, fmt.Sprintf("NEXT_PUBLIC_API_URL=%s", browserURL))
-					}
-					if _, ok := runtimeEnvMap["VITE_API_URL"]; !ok {
-						svcEnv = append(svcEnv, fmt.Sprintf("VITE_API_URL=%s", browserURL))
-					}
-					if _, ok := runtimeEnvMap["API_URL"]; !ok {
-						svcEnv = append(svcEnv, fmt.Sprintf("API_URL=%s", browserURL))
-					}
+				if _, ok := runtimeEnvMap["NEXT_PUBLIC_API_URL"]; !ok {
+					svcEnv = append(svcEnv, fmt.Sprintf("NEXT_PUBLIC_API_URL=%s", browserURL))
+				}
+				if _, ok := runtimeEnvMap["VITE_API_URL"]; !ok {
+					svcEnv = append(svcEnv, fmt.Sprintf("VITE_API_URL=%s", browserURL))
+				}
+				if _, ok := runtimeEnvMap["API_URL"]; !ok {
+					svcEnv = append(svcEnv, fmt.Sprintf("API_URL=%s", browserURL))
 				}
 				// Provide container-to-container backend URL for server-side rendering (SSR)
 				if _, ok := runtimeEnvMap["BACKEND_URL"]; !ok {
@@ -576,6 +574,17 @@ func (e *Engine) healLocalhostEnvironment(
 						runtimeEnvMap[k] = newVal
 						if logFn != nil {
 							logFn(fmt.Sprintf("Auto-healed %s: updated localhost to container '%s'", k, bp.Name))
+						}
+					} else if service.Role == models.RoleFrontend && (k == "NEXT_PUBLIC_API_URL" || k == "VITE_API_URL" || k == "REACT_APP_API_URL" || k == "NUXT_PUBLIC_API_URL" || k == "PUBLIC_API_URL") {
+						// Client-side browser variables targeting localhost break when accessed from remote devices.
+						// Rewrite them to same-origin relative path (e.g. "/api") to ensure universal reachability.
+						targetPath := "/api"
+						if u.Path != "" && u.Path != "/" {
+							targetPath = u.Path
+						}
+						runtimeEnvMap[k] = targetPath
+						if logFn != nil {
+							logFn(fmt.Sprintf("Auto-healed %s: updated localhost reference to same-origin '%s' for remote reachability", k, targetPath))
 						}
 					}
 				}

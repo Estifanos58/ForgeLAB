@@ -2387,5 +2387,96 @@ Verify non-root backend container execution, dynamic Docker socket group permiss
 - **Environment:** —
 - **Notes:** Automated regression tests pass for non-root entrypoint script, BuildKit entitlement validation, explicit WebSocket CSP, pipelined recovery bypass, worker cancellation during retry backoff, and rate limit fallback observability; live container verification pending host execution.
 
+---
+
+### Section 50: Ingress Data Plane, Same-Origin `/api`, and Public Sharing Verification
+
+#### Test Procedure 50.1 — Multi-Service Internal DNS & Same-Origin `/api` Communication
+1. Create a multi-service project containing:
+   - `postgres` (infrastructure database on port 5432)
+   - `api` (backend service on port 8080)
+   - `web` (frontend Next.js service on port 3000)
+2. Deploy the project and inspect environment variables inside the containers:
+   ```bash
+   # Inspect backend container
+   docker exec <api_container> env | grep -E 'DATABASE_URL|POSTGRES'
+   # Verify DATABASE_URL uses Docker internal DNS (e.g. postgres://...postgres:5432/...)
+   
+   # Inspect frontend container
+   docker exec <web_container> env | grep -E 'BACKEND|API_URL'
+   # Verify:
+   # BACKEND_INTERNAL_URL=http://api:8080
+   # BACKEND_URL=http://api:8080
+   # NEXT_PUBLIC_API_URL=/api
+   # VITE_API_URL=/api
+   ```
+3. Verify client-side browser requests:
+   - Open browser developer tools → Network tab.
+   - Navigate to the frontend application.
+   - Confirm fetch/XHR requests target `/api/...` (same-origin relative URL) rather than `http://localhost:<host_port>`.
+   - Confirm requests return `200 OK` with zero CORS warnings.
+
+#### Test Procedure 50.2 — Ingress Data Plane & Containerized Reachability
+1. Ensure the isolated ingress network is present:
+   ```bash
+   docker network inspect forgelab-ingress-net
+   ```
+2. Verify container attachments:
+   ```bash
+   # Confirm Caddy is connected to both control and ingress networks:
+   docker inspect forgelab-caddy --format '{{json .NetworkSettings.Networks}}'
+   
+   # Confirm privileged backend is strictly NOT attached to forgelab-ingress-net:
+   docker inspect forgelab-backend --format '{{json .NetworkSettings.Networks}}' | grep -v forgelab-ingress-net
+   
+   # Confirm public frontend/api containers have aliases on forgelab-ingress-net:
+   docker inspect <web_container> --format '{{json .NetworkSettings.Networks}}'
+   ```
+3. Test custom domain routing:
+   - Configure a verified custom domain for the frontend.
+   - Trigger a request through Caddy on port 80/443:
+     ```bash
+     curl -H "Host: myapp.example.com" http://localhost:80/
+     ```
+   - Confirm Caddy routes directly to `forgelab-app-<proj[:8]>-web:3000` over `forgelab-ingress-net` without encountering host-loopback connection refused errors.
+
+#### Test Procedure 50.3 — Public Tunnel StripPrefix, Redirect & Cookie Rewriting
+1. Create a public share for the multi-service project:
+   - Primary service: `web`
+   - Route mapping: `/api` $\to$ `api` with `StripPrefix: true`
+2. Access the public URL from a separate computer or mobile device on a different network:
+   ```bash
+   curl -i https://<share-token>.trycloudflare.com/api/v1/status
+   ```
+3. Verify StripPrefix:
+   - Confirm the backend container receives `GET /v1/status` (the `/api` prefix was stripped).
+4. Verify Location header rewrite:
+   - Trigger an endpoint on the backend that responds with a `302 Found` redirect (e.g. `Location: http://127.0.0.1:8080/dashboard` or `Location: /dashboard`).
+   - Confirm the visitor receives `Location: https://<share-token>.trycloudflare.com/api/dashboard`.
+   - Confirm no internal hostname or loopback address leaks in the response.
+5. Verify Set-Cookie sanitization:
+   - Inspect the `Set-Cookie` header in the response.
+   - Confirm any `Domain=localhost` or internal domain attribute is sanitized so the cookie binds to the visitor's public share host.
+
+#### Test Procedure 50.4 — Actionable Connectivity & Topology Diagnostics
+1. Set `NEXT_PUBLIC_API_URL=http://localhost:8080` in frontend service environment variables.
+2. Query project topology diagnostics:
+   ```bash
+   curl -H "Authorization: Bearer <token>" http://localhost:8080/api/projects/<id>/diagnostics | jq .
+   ```
+3. Confirm an actionable warning diagnostic is returned:
+   - Title: `Browser Variable 'NEXT_PUBLIC_API_URL' Targets Localhost`
+   - Action: `Set this variable to same-origin '/api' or omit it to allow ForgeLAB to inject same-origin routing automatically.`
+4. Stop a public service and re-query diagnostics:
+   - Confirm warning: `Public Ingress Inactive for '<service_name>'`.
+
+#### Verification Record (Section 50)
+- **Status:** NOT RECORDED
+- **Verified by:** —
+- **Date:** —
+- **Environment:** —
+- **Notes:** Automated unit and integration tests pass for multi-service internal DNS resolution, same-origin /api default, StripPrefix routing, redirect Location rewriting, Set-Cookie sanitization, and topology diagnostics; manual verification pending human execution on live multi-device setup.
+
+
 
 

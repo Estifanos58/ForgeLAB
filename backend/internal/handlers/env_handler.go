@@ -11,13 +11,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/forgelab/backend/internal/models"
+	"github.com/forgelab/backend/internal/queue"
 	"github.com/forgelab/backend/internal/services"
 )
 
 type EnvHandler struct {
-	secretService  *services.SecretService
-	projectService *services.ProjectService
-	auditService   *services.AuditService
+	secretService     *services.SecretService
+	projectService    *services.ProjectService
+	deploymentService *services.DeploymentService
+	deployQueue       *queue.DeploymentQueue
+	auditService      *services.AuditService
 }
 
 func NewEnvHandler(secretService *services.SecretService, projectService ...*services.ProjectService) *EnvHandler {
@@ -26,6 +29,12 @@ func NewEnvHandler(secretService *services.SecretService, projectService ...*ser
 		h.projectService = projectService[0]
 	}
 	return h
+}
+
+// SetDeploymentInfrastructure configures deployment creation and queueing for automatic redeployments upon env updates.
+func (h *EnvHandler) SetDeploymentInfrastructure(deploySvc *services.DeploymentService, deployQ *queue.DeploymentQueue) {
+	h.deploymentService = deploySvc
+	h.deployQueue = deployQ
 }
 
 // SetAuditService configures operational audit logging for EnvHandler.
@@ -119,6 +128,42 @@ func (h *EnvHandler) Set(w http.ResponseWriter, r *http.Request) {
 		"service_id": input.ServiceID,
 	})
 
+	// Check if this project is currently deployed and running
+	var project *models.Project
+	if h.projectService != nil {
+		if p, err := h.projectService.GetProject(r.Context(), projectID, userID); err == nil {
+			project = p
+		}
+	}
+
+	isProjectRunning := project != nil && (project.Status == models.ProjectStatusRunning || project.Status == models.ProjectStatusDegraded)
+	shouldRedeploy := input.Redeploy || r.URL.Query().Get("redeploy") == "true" || (project != nil && project.AutoDeploy)
+	isBuildVar := models.IsFrontendBuildVariable(input.Key)
+
+	if envVar != nil {
+		envVar.RequiresRebuild = isBuildVar
+		if isProjectRunning {
+			envVar.RequiresRedeploy = true
+		}
+	}
+
+	if shouldRedeploy && isProjectRunning && h.deploymentService != nil && h.deployQueue != nil && project != nil {
+		if deployment, err := h.deploymentService.CreateDeployment(r.Context(), project); err == nil {
+			if qErr := h.deployQueue.EnqueueDeployment(r.Context(), deployment.ID); qErr == nil {
+				if envVar != nil {
+					envVar.RedeployTriggered = true
+					envVar.DeploymentID = &deployment.ID
+					envVar.RequiresRedeploy = false
+				}
+				h.recordAudit(r, userID, projectID, project.Name, "deployment.auto_create", deployment.ID.String(), models.AuditStatusSuccess, fmt.Sprintf("Triggered release deployment #%d after environment variable change", deployment.DeployNumber), map[string]any{
+					"deploy_number": deployment.DeployNumber,
+					"trigger":       "env.set",
+					"key":           input.Key,
+				})
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, envVar)
 }
 
@@ -203,7 +248,40 @@ func (h *EnvHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		"service_id": serviceID,
 	})
 
-	writeJSON(w, http.StatusOK, map[string]string{"message": "environment variable deleted"})
+	var project *models.Project
+	if h.projectService != nil {
+		if p, err := h.projectService.GetProject(r.Context(), projectID, userID); err == nil {
+			project = p
+		}
+	}
+
+	isProjectRunning := project != nil && (project.Status == models.ProjectStatusRunning || project.Status == models.ProjectStatusDegraded)
+	shouldRedeploy := r.URL.Query().Get("redeploy") == "true" || (project != nil && project.AutoDeploy)
+	isBuildVar := models.IsFrontendBuildVariable(key)
+
+	resp := map[string]any{
+		"message":            "environment variable deleted",
+		"requires_redeploy":  isProjectRunning,
+		"requires_rebuild":   isBuildVar,
+		"redeploy_triggered": false,
+	}
+
+	if shouldRedeploy && isProjectRunning && h.deploymentService != nil && h.deployQueue != nil && project != nil {
+		if deployment, err := h.deploymentService.CreateDeployment(r.Context(), project); err == nil {
+			if qErr := h.deployQueue.EnqueueDeployment(r.Context(), deployment.ID); qErr == nil {
+				resp["redeploy_triggered"] = true
+				resp["deployment_id"] = deployment.ID
+				resp["requires_redeploy"] = false
+				h.recordAudit(r, userID, projectID, project.Name, "deployment.auto_create", deployment.ID.String(), models.AuditStatusSuccess, fmt.Sprintf("Triggered release deployment #%d after environment variable deletion", deployment.DeployNumber), map[string]any{
+					"deploy_number": deployment.DeployNumber,
+					"trigger":       "env.delete",
+					"key":           key,
+				})
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ImportLocalEnv handles POST /api/projects/{id}/env/import

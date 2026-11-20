@@ -303,6 +303,10 @@ export interface EnvVar {
   scope?: 'runtime' | 'build' | 'both';
   created_at: string;
   updated_at: string;
+  requires_redeploy?: boolean;
+  requires_rebuild?: boolean;
+  redeploy_triggered?: boolean;
+  deployment_id?: string | null;
 }
 
 export interface CreateProjectInput {
@@ -352,6 +356,7 @@ export interface SetEnvInput {
   is_secret: boolean;
   service_id?: string | null;
   scope?: 'runtime' | 'build' | 'both';
+  redeploy?: boolean;
 }
 
 export interface UpdateServiceResourcesInput {

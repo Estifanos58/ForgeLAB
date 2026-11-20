@@ -540,8 +540,13 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 				val := v
 				buildArgsMap[k] = &val
 			}
-			if service.RuntimeType == "nextjs" {
-				for k, v := range runtimeEnvMap {
+			isFrontendSvc := service.Role == models.RoleFrontend ||
+				service.RuntimeType == "nextjs" ||
+				strings.Contains(service.RuntimeType, "vite") ||
+				strings.Contains(service.RuntimeType, "react") ||
+				strings.Contains(service.RuntimeType, "static")
+			for k, v := range runtimeEnvMap {
+				if isFrontendSvc || models.IsFrontendBuildVariable(k) {
 					if _, exists := buildArgsMap[k]; !exists {
 						val := v
 						buildArgsMap[k] = &val
@@ -913,8 +918,13 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 						buildArgKeys = append(buildArgKeys, k)
 					}
 				}
-				if service.RuntimeType == "nextjs" {
-					for k := range runtimeEnvMap {
+				isFrontendSvc := service.Role == models.RoleFrontend ||
+					service.RuntimeType == "nextjs" ||
+					strings.Contains(service.RuntimeType, "vite") ||
+					strings.Contains(service.RuntimeType, "react") ||
+					strings.Contains(service.RuntimeType, "static")
+				for k := range runtimeEnvMap {
+					if isFrontendSvc || models.IsFrontendBuildVariable(k) {
 						if !seenArgKeys[k] {
 							seenArgKeys[k] = true
 							buildArgKeys = append(buildArgKeys, k)
@@ -979,8 +989,13 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 			val := v
 			buildArgs[k] = &val
 		}
-		if service.RuntimeType == "nextjs" {
-			for k, v := range runtimeEnvMap {
+		isFrontendSvc := service.Role == models.RoleFrontend ||
+			service.RuntimeType == "nextjs" ||
+			strings.Contains(service.RuntimeType, "vite") ||
+			strings.Contains(service.RuntimeType, "react") ||
+			strings.Contains(service.RuntimeType, "static")
+		for k, v := range runtimeEnvMap {
+			if isFrontendSvc || models.IsFrontendBuildVariable(k) {
 				if _, exists := buildArgs[k]; !exists {
 					val := v
 					buildArgs[k] = &val
@@ -1073,6 +1088,11 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	emitLog(models.LogPhaseStartup, models.LogStreamSystem, fmt.Sprintf("Creating container for service '%s' using image '%s'...", service.Name, runImage))
 
 	intPort := service.InternalPort
+	if pStr, hasPortEnv := runtimeEnvMap["PORT"]; hasPortEnv && (intPort <= 0 || intPort == 8080) {
+		if pVal, err := strconv.Atoi(strings.TrimSpace(pStr)); err == nil && pVal > 0 && pVal <= 65535 {
+			intPort = pVal
+		}
+	}
 	if intPort <= 0 {
 		intPort = 8080
 	}
@@ -1652,7 +1672,7 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	}
 
 	var containerID string
-	maxPortRetries := 3
+	maxPortRetries := 5
 	for attempt := 0; attempt <= maxPortRetries; attempt++ {
 		resp, err := e.dockerClient.ContainerCreate(execCtx, client.ContainerCreateOptions{
 			Config:           containerConfig,
@@ -1755,6 +1775,24 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		}
 
 		break
+	}
+
+	// Connect public or custom-domain service to isolated ingress network
+	if shouldExposePort || (service.CustomDomain != nil && *service.CustomDomain != "") {
+		if e.dockerClient != nil {
+			if err := e.EnsureIngressNetwork(execCtx); err == nil {
+				ingressAliases := []string{
+					fmt.Sprintf("forgelab-app-%s", service.ID.String()),
+					fmt.Sprintf("forgelab-app-%s-%s", project.ID.String()[:8], service.Name),
+				}
+				_, _ = e.dockerClient.NetworkConnect(execCtx, IngressNetworkName, client.NetworkConnectOptions{
+					Container: containerID,
+					EndpointConfig: &dockernetwork.EndpointSettings{
+						Aliases: ingressAliases,
+					},
+				})
+			}
+		}
 	}
 
 	e.trackActiveContainer(containerID)
@@ -1949,8 +1987,26 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	}
 	emitStatus(models.DeployStatusRunning, hostPort, nil)
 
+	// Synchronize ingress routes with Caddy when deployment succeeds
+	if e.domainRouteSyncer != nil {
+		go func() {
+			syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer syncCancel()
+			if syncErr := e.domainRouteSyncer.SyncAllVerifiedRoutes(syncCtx); syncErr != nil {
+				slog.Warn("failed to sync ingress routes after deployment promotion", "service_id", service.ID, "error", syncErr)
+			}
+		}()
+	}
+
 	// 6. Cleanup previous container for this service if different
 	if previousContainerID != nil && *previousContainerID != "" && *previousContainerID != containerID {
+		// Disconnect previous container from ingress network so only the promoted active container handles ingress
+		if e.dockerClient != nil {
+			_, _ = e.dockerClient.NetworkDisconnect(context.Background(), IngressNetworkName, client.NetworkDisconnectOptions{
+				Container: *previousContainerID,
+				Force:     true,
+			})
+		}
 		if serviceDeploy.DeploymentID == nil {
 			// Single service deployment: safe to clean up immediately upon promotion and traffic cutover
 			if !stoppedPreviousForStateful {

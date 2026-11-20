@@ -214,17 +214,26 @@ func (r *LocalRouter) HandleStream(stream net.Conn) {
 		return
 	}
 
+	// Calculate target path taking into account StripPrefix
+	targetPath := cleanPath
+	if matchedMapping.StripPrefix && matchedMapping.PathPrefix != "/" {
+		targetPath = strings.TrimPrefix(targetPath, matchedMapping.PathPrefix)
+		if !strings.HasPrefix(targetPath, "/") {
+			targetPath = "/" + targetPath
+		}
+	}
+
 	// Check if this is a WebSocket upgrade request
 	isWebSocket := strings.EqualFold(req.Header.Get("Upgrade"), "websocket") ||
 		strings.Contains(strings.ToLower(req.Header.Get("Connection")), "upgrade")
 
 	if isWebSocket {
-		r.proxyWebSocket(stream, req, upstreamBase, cleanPath)
+		r.proxyWebSocket(stream, req, upstreamBase, targetPath)
 		return
 	}
 
 	// 7. Standard HTTP / Streaming Proxy
-	r.proxyHTTP(context.Background(), stream, req, upstreamBase, cleanPath, share)
+	r.proxyHTTP(context.Background(), stream, req, upstreamBase, targetPath, matchedMapping.PathPrefix, matchedMapping.StripPrefix, share)
 }
 
 // proxyHTTP proxies standard HTTP requests with streaming request and response bodies.
@@ -233,10 +242,12 @@ func (r *LocalRouter) proxyHTTP(
 	stream net.Conn,
 	req *http.Request,
 	upstreamBase string,
-	cleanPath string,
+	targetPath string,
+	pathPrefix string,
+	stripPrefix bool,
 	share *models.PublicShare,
 ) {
-	targetURL := strings.TrimRight(upstreamBase, "/") + cleanPath
+	targetURL := strings.TrimRight(upstreamBase, "/") + targetPath
 	if req.URL.RawQuery != "" {
 		targetURL += "?" + req.URL.RawQuery
 	}
@@ -315,6 +326,12 @@ func (r *LocalRouter) proxyHTTP(
 		}
 	}
 
+	// Normalize Location redirect headers and Set-Cookie domains
+	if loc := resp.Header.Get("Location"); loc != "" {
+		resp.Header.Set("Location", RewriteLocationHeader(loc, share.PublicHost, upstreamBase, pathPrefix, stripPrefix))
+	}
+	SanitizeSetCookieHeaders(resp.Header, share.PublicHost)
+
 	// Stream response back into Yamux stream
 	if err := resp.Write(stream); err != nil {
 		slog.Debug("failed to write upstream response to stream", "error", err)
@@ -339,7 +356,7 @@ func (r *LocalRouter) proxyWebSocket(
 	stream net.Conn,
 	req *http.Request,
 	upstreamBase string,
-	cleanPath string,
+	targetPath string,
 ) {
 	u, err := url.Parse(upstreamBase)
 	if err != nil {
@@ -367,6 +384,7 @@ func (r *LocalRouter) proxyWebSocket(
 	// Rewrite request URL and Host
 	req.URL.Scheme = "http"
 	req.URL.Host = upstreamHost
+	req.URL.Path = targetPath
 	req.Host = upstreamHost
 	req.Header.Del(HeaderForgeLabShareToken)
 	req.Header.Del(HeaderForgeLabClientIP)

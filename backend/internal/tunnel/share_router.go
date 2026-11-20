@@ -199,7 +199,7 @@ func (r *ShareScopedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 
 	// 7. Standard HTTP / Streaming Proxy
-	r.proxyHTTP(req.Context(), w, req, upstreamBase, targetPath)
+	r.proxyHTTP(req.Context(), w, req, upstreamBase, targetPath, matchedMapping.PathPrefix, matchedMapping.StripPrefix)
 }
 
 func (r *ShareScopedRouter) isPathTraversal(req *http.Request) bool {
@@ -226,6 +226,8 @@ func (r *ShareScopedRouter) proxyHTTP(
 	req *http.Request,
 	upstreamBase string,
 	targetPath string,
+	pathPrefix string,
+	stripPrefix bool,
 ) {
 	targetURL := strings.TrimRight(upstreamBase, "/") + targetPath
 	if req.URL.RawQuery != "" {
@@ -296,6 +298,12 @@ func (r *ShareScopedRouter) proxyHTTP(
 	if idleTimer != nil {
 		idleTimer.Reset(r.options.StreamIdleTimeout)
 	}
+
+	// Normalize Location redirect headers and Set-Cookie domains
+	if loc := resp.Header.Get("Location"); loc != "" {
+		resp.Header.Set("Location", RewriteLocationHeader(loc, r.share.PublicHost, upstreamBase, pathPrefix, stripPrefix))
+	}
+	SanitizeSetCookieHeaders(resp.Header, r.share.PublicHost)
 
 	// Copy response headers
 	for k, vv := range resp.Header {

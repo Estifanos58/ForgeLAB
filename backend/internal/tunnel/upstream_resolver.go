@@ -12,6 +12,7 @@ import (
 	dockerclient "github.com/moby/moby/client"
 
 	"github.com/forgelab/backend/internal/models"
+	"github.com/google/uuid"
 )
 
 // DockerUpstreamResolver discovers reachable HTTP targets for running services.
@@ -90,11 +91,21 @@ func (r *DockerUpstreamResolver) ResolveUpstream(ctx context.Context, service *m
 	// 2. Add HostPort candidates
 	if service.HostPort != nil && *service.HostPort > 0 {
 		hp := *service.HostPort
-		if isDockerEnv {
+		if !isDockerEnv {
+			candidates = append([]string{fmt.Sprintf("http://127.0.0.1:%d", hp)}, candidates...)
+		} else {
 			candidates = append(candidates, fmt.Sprintf("http://host.docker.internal:%d", hp))
+			candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", hp))
 		}
-		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", hp))
 		candidates = append(candidates, fmt.Sprintf("http://localhost:%d", hp))
+	}
+
+	// 3. Add DNS and Ingress network candidates for containerized environments
+	if isDockerEnv {
+		if service.ProjectID != uuid.Nil {
+			candidates = append(candidates, fmt.Sprintf("http://forgelab-app-%s-%s:%d", service.ProjectID.String()[:8], service.Name, intPort))
+		}
+		candidates = append(candidates, fmt.Sprintf("http://%s:%d", service.Name, intPort))
 	}
 
 	if len(candidates) == 0 {

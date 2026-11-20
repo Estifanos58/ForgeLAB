@@ -245,6 +245,7 @@ func main() {
 	dockerEngine.SetTrafficRouter(trafficRouter)
 	caddySyncer := proxy.NewCaddySyncer(cfg.Proxy.CaddyAdminURL, cfg.Proxy.ACMEEmail, nil)
 	domainService := services.NewDomainService(pool, serviceService, trafficRouter, caddySyncer, cfg.Proxy.IngressHost, cfg.Proxy.TargetHost)
+	dockerEngine.SetDomainRouteSyncer(domainService)
 	dockerEngine.SetOnRouteChange(func(syncCtx context.Context) {
 		if !domainService.IsCaddyConfigured() {
 			return
@@ -577,6 +578,7 @@ func main() {
 	webhookHandler := handlers.NewWebhookHandler(webhookService, projectService)
 	envHandler := handlers.NewEnvHandler(secretService, projectService)
 	envHandler.SetAuditService(auditService)
+	envHandler.SetDeploymentInfrastructure(deploymentService, deployQueue)
 	integrationHandler := handlers.NewIntegrationHandler(githubService, githubAppManager, repositoryImportService, cfg.App.FrontendURL, cfg.App.CookieSecure)
 	integrationHandler.SetAuditService(auditService)
 	auditHandler := handlers.NewAuditHandler(auditService, projectService)

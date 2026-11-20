@@ -174,6 +174,9 @@ services:
       - "${CADDY_HTTPS_PORT_BINDING:-443}:443"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - ingress
     environment:
       ACME_EMAIL: ${ACME_EMAIL:-}
       FORGELAB_INGRESS_HOST: ${FORGELAB_INGRESS_HOST:-localhost}
@@ -187,6 +190,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+networks:
+  default:
+  ingress:
+    name: forgelab-ingress-net
 
 volumes:
   forgelab_pgdata:

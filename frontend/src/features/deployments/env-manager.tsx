@@ -58,6 +58,15 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
   // Search Filter
   const [filterSearch, setFilterSearch] = useState('');
 
+  // Redeployment & Rebuild notification
+  const [redeployAlert, setRedeployAlert] = useState<{
+    message: string;
+    requiresRebuild?: boolean;
+    redeployTriggered?: boolean;
+  } | null>(null);
+  const [redeploying, setRedeploying] = useState(false);
+  const [autoRedeploy, setAutoRedeploy] = useState(false);
+
   // Edit Mode State
   const [editingVarId, setEditingVarId] = useState<string | null>(null);
   const [editKey, setEditKey] = useState('');
@@ -155,6 +164,21 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
     setEditSaving(false);
   };
 
+  const handleTriggerRedeploy = async () => {
+    setRedeploying(true);
+    try {
+      await api.projects.deploy(projectId);
+      setRedeployAlert({
+        message: 'Release deployment queued successfully to update running containers!',
+        redeployTriggered: true,
+      });
+    } catch (err: any) {
+      setError(err.message || 'Failed to trigger redeployment');
+    } finally {
+      setRedeploying(false);
+    }
+  };
+
   const handleSaveEdit = async (originalVar: EnvVar) => {
     if (!editKey.trim() || !editValue) return;
 
@@ -165,12 +189,13 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
     const cleanKey = editKey.trim().toUpperCase();
 
     try {
-      await api.env.set(projectId, {
+      const res = await api.env.set(projectId, {
         key: cleanKey,
         value: editValue,
         is_secret: editIsSecret,
         service_id: targetServiceId,
         scope: editScope,
+        redeploy: autoRedeploy,
       });
 
       // If key was renamed or target service changed, delete the old entry
@@ -179,6 +204,21 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
       const serviceChanged = targetServiceId !== oldServiceId;
       if (keyRenamed || serviceChanged) {
         await api.env.delete(projectId, originalVar.key, originalVar.service_id || undefined);
+      }
+
+      if (res.redeploy_triggered) {
+        setRedeployAlert({
+          message: 'Variable updated and release deployment queued to update running containers!',
+          redeployTriggered: true,
+        });
+      } else if (res.requires_redeploy) {
+        setRedeployAlert({
+          message: res.requires_rebuild
+            ? 'Frontend build-time variable updated (NEXT_PUBLIC_*). A new deployment will rebuild assets and update running containers.'
+            : 'Configuration updated. Running containers are still using previous environment variables. Redeploy to apply changes.',
+          requiresRebuild: res.requires_rebuild,
+          redeployTriggered: false,
+        });
       }
 
       setEditingVarId(null);
@@ -200,13 +240,29 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
     const serviceIdVal = targetServiceId === 'project' ? null : targetServiceId;
 
     try {
-      await api.env.set(projectId, {
+      const res = await api.env.set(projectId, {
         key: key.trim().toUpperCase(),
         value,
         is_secret: isSecret,
         service_id: serviceIdVal,
         scope: targetScope,
+        redeploy: autoRedeploy,
       });
+
+      if (res.redeploy_triggered) {
+        setRedeployAlert({
+          message: 'Variable saved and release deployment queued to update running containers!',
+          redeployTriggered: true,
+        });
+      } else if (res.requires_redeploy) {
+        setRedeployAlert({
+          message: res.requires_rebuild
+            ? 'Frontend build-time variable added (NEXT_PUBLIC_*). A new deployment will rebuild assets and apply changes to running containers.'
+            : 'Variable saved. Running containers are still using previous environment variables. Redeploy to apply changes.',
+          requiresRebuild: res.requires_rebuild,
+          redeployTriggered: false,
+        });
+      }
 
       setKey('');
       setValue('');
@@ -225,7 +281,21 @@ export function EnvManager({ projectId, services = [] }: EnvManagerProps) {
     if (!window.confirm(`Delete ${targetLabel} environment variable "${v.key}"?`)) return;
 
     try {
-      await api.env.delete(projectId, v.key, v.service_id || undefined);
+      const res = await api.env.delete(projectId, v.key, v.service_id || undefined, autoRedeploy);
+      if (res.redeploy_triggered) {
+        setRedeployAlert({
+          message: 'Variable deleted and release deployment queued to update running containers!',
+          redeployTriggered: true,
+        });
+      } else if (res.requires_redeploy) {
+        setRedeployAlert({
+          message: res.requires_rebuild
+            ? 'Frontend build-time variable deleted (NEXT_PUBLIC_*). A new deployment will rebuild assets.'
+            : 'Variable deleted. Running containers are still using previous environment variables. Redeploy to apply changes.',
+          requiresRebuild: res.requires_rebuild,
+          redeployTriggered: false,
+        });
+      }
       await loadEnvVars();
     } catch (err: any) {
       setError(err.message || 'Failed to delete environment variable');

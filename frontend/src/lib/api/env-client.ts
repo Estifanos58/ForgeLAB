@@ -13,11 +13,22 @@ export const envClient = {
     });
   },
 
-  async delete(projectId: string, key: string, serviceId?: string): Promise<{ message: string }> {
-    const query = serviceId ? `?service_id=${encodeURIComponent(serviceId)}` : '';
-    return apiFetch<{ message: string }>(`/api/projects/${projectId}/env/${encodeURIComponent(key)}${query}`, {
-      method: 'DELETE',
-    });
+  async delete(
+    projectId: string,
+    key: string,
+    serviceId?: string,
+    redeploy?: boolean
+  ): Promise<{ message: string; requires_redeploy?: boolean; requires_rebuild?: boolean; redeploy_triggered?: boolean; deployment_id?: string }> {
+    const params = new URLSearchParams();
+    if (serviceId) params.set('service_id', serviceId);
+    if (redeploy) params.set('redeploy', 'true');
+    const query = params.toString() ? `?${params.toString()}` : '';
+    return apiFetch<{ message: string; requires_redeploy?: boolean; requires_rebuild?: boolean; redeploy_triggered?: boolean; deployment_id?: string }>(
+      `/api/projects/${projectId}/env/${encodeURIComponent(key)}${query}`,
+      {
+        method: 'DELETE',
+      }
+    );
   },
 
   async importLocal(projectId: string): Promise<{ imported_count: number; message: string }> {

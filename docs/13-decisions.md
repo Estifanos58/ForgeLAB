@@ -300,3 +300,49 @@
 - **Current Implementation:** `docker-compose.yml`, `infra/caddy/Caddyfile`, `frontend/next.config.ts`, `backend/internal/security/path_validator.go`, `backend/internal/tararchive/tararchive.go`, `backend/internal/docker/{trust_boundary,engine_recovery,engine_runtime_health,engine_metrics,engine_volumes,engine_diagnostics}.go`, `backend/internal/proxy/reverse_proxy.go`, `backend/internal/services/{domain_service,repository_import_service,webhook_service,metrics_service,audit_service}.go`, `backend/migrations/{000026_metrics_history,000027_audit_logs}.up.sql`.
 - **Rule for Future Agents:** Never report custom domains `https_active: true` without verified Caddy route synchronization. Never replace the Docker capability allowlist with a blacklist. Always inspect-verify restored containers before reporting rollback success.
 
+---
+
+## DEC-018: Unified Ingress Data Plane, Same-Origin /api Communication, and Multi-Service Networking Hardening
+
+- **Date:** 2026-11-20
+- **Status:** **ACTIVE**
+- **Decision:** Hardened multi-service networking, deployment transactions, ingress data planes, and public tunnel sharing:
+  1. **Disambiguation of Ports (`InternalPort`, `HostPort`, and `PORT`):**
+     - Container `InternalPort` represents the port listened to inside the container (e.g. 3000, 8080, 5432, 6379).
+     - Host ports (`10000–60000`) are dynamically allocated by `PortManager` on loopback `127.0.0.1` for local inspection.
+     - The application `PORT` environment variable inside the container is strictly set to `InternalPort`, never the host port.
+     - `PortManager` incorporates a round-robin cursor to eliminate sequential allocation collision bursts during concurrent service deploys, and container start retries with fresh port allocations up to 5 attempts on conflict.
+  2. **Frontend Build-Time Environment Variable Handling & Auto-Redeployment:**
+     - `models.IsFrontendBuildVariable()` detects build-time variables across frameworks (`NEXT_PUBLIC_*`, `VITE_*`, `REACT_APP_*`, `NUXT_PUBLIC_*`, `GATSBY_*`, `PUBLIC_*`).
+     - Setting frontend build variables automatically promotes scope to `both` (build + runtime) and passes them as Docker `--build-arg`.
+     - When an environment variable changes or is deleted on a running project, `EnvHandler` automatically triggers an atomic release redeployment if requested or if `auto_deploy` is enabled, returning `redeploy_triggered: true`. If not immediately redeployed, it returns `requires_redeploy: true` and `requires_rebuild: true`.
+  3. **Inter-Service Docker Internal DNS Communication:**
+     - All inter-service connection variables (`DATABASE_URL`, `REDIS_URL`, `MONGO_URL`, `BACKEND_INTERNAL_URL`, `BACKEND_URL`) resolve authoritatively to Docker internal DNS (`<peer-service-name>:<internal-port>`), never dynamically allocated host ports.
+     - `healLocalhostEnvironment` rewrites loopback/localhost URLs targeting database, cache, and backend peers to their container DNS names and internal ports.
+  4. **Same-Origin Default for Browser-Facing APIs (`/api`):**
+     - Browser-facing variables (`NEXT_PUBLIC_API_URL`, `VITE_API_URL`, `API_URL`) default to relative same-origin `"/api"` (or a verified custom domain), completely eliminating CORS issues and hardcoded `http://localhost:<HostPort>` targets.
+     - `healLocalhostEnvironment` auto-heals frontend environment variables configured with `localhost` or `127.0.0.1` to same-origin `"/api"`, ensuring shared links and remote access work seamlessly across devices worldwide without targeting the visitor's local machine.
+  5. **Secure Ingress Data Plane (`forgelab-ingress-net`):**
+     - Introduced an isolated `forgelab-ingress-net` Docker network. The reverse proxy (`caddy:2-alpine`) is attached to both the default control plane network (`forgelab_default`) (for Admin API `/load` sync) and `forgelab-ingress-net` (for tenant traffic).
+     - Publicly exposed application containers join `forgelab-ingress-net` with aliases `forgelab-app-<service.ID>` and `forgelab-app-<projectID[:8]>-<serviceName>`.
+     - Privileged control plane containers (`backend`, `postgres`, `redis`, `migrate`) remain strictly on the control plane network (`forgelab_default`), preserving Invariants 4 & 6.
+  6. **Loopback-Bound Host Port Mismatch Resolution:**
+     - When running in Docker, `DomainService` syncs Caddy routes to dial the container alias on `forgelab-ingress-net` at `service.InternalPort`, bypassing host loopback bindings and eliminating `host.docker.internal` connection refused errors.
+     - In host-native environments, Caddy routes to `127.0.0.1:<HostPort>`.
+     - Deployments trigger automatic Caddy route synchronization upon promotion via `DomainRouteSyncer`.
+  7. **Consistent Public Sharing Router Semantics (Gateway & Cloudflare):**
+     - `LocalRouter` (Yamux tunnel) and `ShareScopedRouter` (Cloudflare) enforce identical routing behaviors:
+       - `StripPrefix`: accurately strips path prefixes (e.g. `/api`) before forwarding to upstream services for both HTTP and WebSockets.
+       - `Location` redirect rewriting: absolute redirect headers pointing to internal hostnames or loopback addresses are rewritten to `https://<publicHost>` (and re-prefixed if `StripPrefix` was active).
+       - `Set-Cookie` sanitization: strips internal `Domain=` attributes (e.g. `localhost`, `127.0.0.1`, `.local`, `.internal`) so cookies bind to the visitor's public origin.
+       - Streaming & WebSockets: unbounded streaming for SSE and proper connection hijacking for WebSockets.
+  8. **Actionable Connectivity & Topology Diagnostics:**
+     - `GetProjectTopology` detects and generates actionable diagnostic items for:
+       - Frontend client variables pointing to `localhost`.
+       - Public ingress configured on inactive (stopped/failed) services.
+       - Port collisions across services.
+       - Missing dependency services and unshared network isolation between dependent services.
+- **Current Implementation:** `docker-compose.yml`, `infra/caddy/Caddyfile`, `backend/internal/docker/{engine_connection,engine_service_deploy,engine_networks,engine_port,engine_topology}.go`, `backend/internal/proxy/{reverse_proxy,traffic_router}.go`, `backend/internal/tunnel/{response_normalizer,local_router,share_router,upstream_resolver}.go`, `backend/internal/services/{domain_service,secret_service}.go`, `backend/internal/handlers/env_handler.go`, `frontend/src/features/deployments/env-manager.tsx`.
+- **Rule for Future Agents:** Never configure browser-facing API URLs to default to localhost:HostPort. Never attach the privileged backend container to tenant networks or `forgelab-ingress-net`. Always preserve Docker internal DNS for container-to-container communication.
+
+

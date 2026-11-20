@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 
+	"github.com/forgelab/backend/internal/models"
 	"github.com/forgelab/backend/internal/network"
 	"github.com/forgelab/backend/internal/proxy"
 	"github.com/forgelab/backend/internal/security"
@@ -49,6 +50,7 @@ type Engine struct {
 	projectService           *services.ProjectService
 	deploymentService        *services.DeploymentService
 	secretService            *services.SecretService
+	secretLookup             SecretLookup
 	sourceService            *services.SourceService
 	githubService            *services.GitHubService
 	serviceService           *services.ServiceService
@@ -95,6 +97,7 @@ type Engine struct {
 	crashLoopWindow          time.Duration
 	runtimeHealthMu          sync.Mutex
 	trafficRouter            *proxy.TrafficRouter
+	domainRouteSyncer        DomainRouteSyncer
 	onRouteChange            func(context.Context)
 	volumeHelperImage        string
 	metricsService           *services.MetricsService
@@ -212,6 +215,36 @@ func (e *Engine) SetQueueEnqueuer(q RollbackJobEnqueuer) {
 // SetTrafficRouter configures the blue-green upstream traffic router.
 func (e *Engine) SetTrafficRouter(router *proxy.TrafficRouter) {
 	e.trafficRouter = router
+}
+
+// DomainRouteSyncer synchronizes reverse proxy / ingress routes after deployments and traffic transitions.
+type DomainRouteSyncer interface {
+	SyncAllVerifiedRoutes(ctx context.Context) error
+}
+
+// SecretLookup retrieves decrypted project and service environment variables.
+type SecretLookup interface {
+	GetDecryptedEnvMap(ctx context.Context, projectID uuid.UUID, serviceID *uuid.UUID, scope models.EnvScope) (map[string]string, []string, error)
+}
+
+// SetDomainRouteSyncer configures the custom domain and ingress route syncer.
+func (e *Engine) SetDomainRouteSyncer(syncer DomainRouteSyncer) {
+	e.domainRouteSyncer = syncer
+}
+
+// SetSecretLookup configures a modular SecretLookup provider (useful for testing and pluggable secret backends).
+func (e *Engine) SetSecretLookup(lookup SecretLookup) {
+	e.secretLookup = lookup
+}
+
+func (e *Engine) getSecretLookup() SecretLookup {
+	if e.secretLookup != nil {
+		return e.secretLookup
+	}
+	if e.secretService != nil {
+		return e.secretService
+	}
+	return nil
 }
 
 // GetTrafficRouter returns the configured blue-green traffic router, if any.

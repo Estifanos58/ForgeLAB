@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -518,26 +519,50 @@ func (s *DomainService) SyncAllVerifiedRoutes(ctx context.Context) error {
 		return err
 	}
 
+	isDockerEnv := os.Getenv("FORGELAB_IN_DOCKER") != "" || strings.EqualFold(s.targetHost, "host.docker.internal")
+	if _, statErr := os.Stat("/.dockerenv"); statErr == nil {
+		isDockerEnv = true
+	}
+
 	routes := make([]proxy.ProxyRoute, 0, len(verifiedDomains))
 	for _, d := range verifiedDomains {
+		targetHost := s.targetHost
 		port := d.TargetPort
-		if d.ServiceID != nil {
-			if s.trafficRouter != nil {
-				if rt, ok := s.trafficRouter.GetRoute(*d.ServiceID); ok && rt.HostPort > 0 {
-					port = rt.HostPort
-				}
-			} else if s.serviceService != nil {
-				if svc, err := s.serviceService.GetService(ctx, *d.ServiceID); err == nil && svc.HostPort != nil && *svc.HostPort > 0 {
+
+		var svc *models.Service
+		if d.ServiceID != nil && s.serviceService != nil {
+			if foundSvc, err := s.serviceService.GetService(ctx, *d.ServiceID); err == nil {
+				svc = foundSvc
+			}
+		}
+
+		if isDockerEnv && svc != nil {
+			// In containerized Docker environment, route Caddy directly to the container alias on forgelab-ingress-net
+			// using internal container port, eliminating loopback host port resolution mismatch.
+			targetHost = fmt.Sprintf("forgelab-app-%s-%s", d.ProjectID.String()[:8], svc.Name)
+			if svc.InternalPort > 0 {
+				port = svc.InternalPort
+			} else {
+				port = 8080
+			}
+		} else {
+			if d.ServiceID != nil {
+				if s.trafficRouter != nil {
+					if rt, ok := s.trafficRouter.GetRoute(*d.ServiceID); ok && rt.HostPort > 0 {
+						port = rt.HostPort
+					}
+				} else if svc != nil && svc.HostPort != nil && *svc.HostPort > 0 {
 					port = *svc.HostPort
 				}
 			}
+			if port <= 0 {
+				port = 8080
+			}
 		}
-		if port <= 0 {
-			port = 8080
-		}
+
 		routes = append(routes, proxy.ProxyRoute{
 			Domain:     d.Domain,
-			TargetHost: s.targetHost,
+			TargetHost: targetHost,
 			TargetPort: port,
 			TLSEnabled: true,
 			ProjectID:  d.ProjectID.String(),

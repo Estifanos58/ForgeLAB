@@ -89,6 +89,8 @@ type ProxyRoute struct {
 	TLSEnabled  bool   `json:"tls_enabled"`
 	ServiceName string `json:"service_name,omitempty"`
 	ProjectID   string `json:"project_id,omitempty"`
+	PathPrefix  string `json:"path_prefix,omitempty"`
+	StripPrefix bool   `json:"strip_prefix,omitempty"`
 }
 
 // GenerateCaddyfile renders an idiomatic Caddy configuration for all defined routes.
@@ -121,12 +123,28 @@ func GenerateCaddyfile(routes []ProxyRoute) string {
 		if !r.TLSEnabled {
 			sb.WriteString("\ttls off\n")
 		}
-		sb.WriteString(fmt.Sprintf("\treverse_proxy %s:%d {\n", targetHost, targetPort))
-		sb.WriteString("\t\theader_up Host {host}\n")
-		sb.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
-		sb.WriteString("\t\theader_up X-Forwarded-For {remote_host}\n")
-		sb.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
-		sb.WriteString("\t}\n")
+		if r.PathPrefix != "" && r.PathPrefix != "/" {
+			cleanPfx := strings.TrimRight(r.PathPrefix, "/")
+			if r.StripPrefix {
+				sb.WriteString(fmt.Sprintf("\thandle_path %s/* {\n", cleanPfx))
+			} else {
+				sb.WriteString(fmt.Sprintf("\thandle %s/* {\n", cleanPfx))
+			}
+			sb.WriteString(fmt.Sprintf("\t\treverse_proxy %s:%d {\n", targetHost, targetPort))
+			sb.WriteString("\t\t\theader_up Host {host}\n")
+			sb.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+			sb.WriteString("\t\t\theader_up X-Forwarded-For {remote_host}\n")
+			sb.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+			sb.WriteString("\t\t}\n")
+			sb.WriteString("\t}\n")
+		} else {
+			sb.WriteString(fmt.Sprintf("\treverse_proxy %s:%d {\n", targetHost, targetPort))
+			sb.WriteString("\t\theader_up Host {host}\n")
+			sb.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
+			sb.WriteString("\t\theader_up X-Forwarded-For {remote_host}\n")
+			sb.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
+			sb.WriteString("\t}\n")
+		}
 		sb.WriteString("}\n\n")
 	}
 
@@ -173,26 +191,40 @@ func BuildCaddyConfigJSONWithAdmin(routes []ProxyRoute, acmeEmail, adminListen s
 			skipHTTPSDomains = append(skipHTTPSDomains, domain)
 		}
 
-		caddyRoutes = append(caddyRoutes, map[string]any{
-			"match": []map[string]any{
-				{"host": []string{domain}},
+		matchObj := map[string]any{
+			"host": []string{domain},
+		}
+		if r.PathPrefix != "" && r.PathPrefix != "/" {
+			cleanPfx := strings.TrimRight(r.PathPrefix, "/")
+			matchObj["path"] = []string{cleanPfx, cleanPfx + "/*"}
+		}
+
+		var handlers []map[string]any
+		if r.StripPrefix && r.PathPrefix != "" && r.PathPrefix != "/" {
+			cleanPfx := strings.TrimRight(r.PathPrefix, "/")
+			handlers = append(handlers, map[string]any{
+				"handler":           "rewrite",
+				"strip_path_prefix": cleanPfx,
+			})
+		}
+		handlers = append(handlers, map[string]any{
+			"handler": "reverse_proxy",
+			"upstreams": []map[string]any{
+				{"dial": net.JoinHostPort(targetHost, fmt.Sprintf("%d", targetPort))},
 			},
-			"handle": []map[string]any{
-				{
-					"handler": "reverse_proxy",
-					"upstreams": []map[string]any{
-						{"dial": net.JoinHostPort(targetHost, fmt.Sprintf("%d", targetPort))},
-					},
-					"headers": map[string]any{
-						"request": map[string]any{
-							"set": map[string][]string{
-								"X-Real-IP":         {"{http.request.remote.host}"},
-								"X-Forwarded-Proto": {"{http.request.scheme}"},
-							},
-						},
+			"headers": map[string]any{
+				"request": map[string]any{
+					"set": map[string][]string{
+						"X-Real-IP":         {"{http.request.remote.host}"},
+						"X-Forwarded-Proto": {"{http.request.scheme}"},
 					},
 				},
 			},
+		})
+
+		caddyRoutes = append(caddyRoutes, map[string]any{
+			"match":    []map[string]any{matchObj},
+			"handle":   handlers,
 			"terminal": true,
 		})
 	}

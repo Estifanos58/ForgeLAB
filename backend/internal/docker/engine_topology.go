@@ -70,6 +70,10 @@ func (e *Engine) GetProjectTopology(ctx context.Context, projectID uuid.UUID) (*
 		svcs = project.Services
 	}
 
+	return e.buildTopology(ctx, project, svcs)
+}
+
+func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svcs []*models.Service) (*ProjectTopologyResponse, error) {
 	primaryNet := fmt.Sprintf("forgelab-net-%s", project.ID.String())
 
 	// Build DAG nodes
@@ -190,8 +194,9 @@ func (e *Engine) GetProjectTopology(ctx context.Context, projectID uuid.UUID) (*
 	// 3. Environment variable diagnostics for database dependencies
 	for _, s := range svcs {
 		var peerEnvMap map[string]string
-		if e.secretService != nil {
-			if m, _, err := e.secretService.GetDecryptedEnvMap(ctx, project.ID, &s.ID, models.EnvScopeRuntime); err == nil {
+		secLookup := e.getSecretLookup()
+		if secLookup != nil {
+			if m, _, err := secLookup.GetDecryptedEnvMap(ctx, project.ID, &s.ID, models.EnvScopeRuntime); err == nil {
 				peerEnvMap = m
 			}
 		}
@@ -294,6 +299,40 @@ func (e *Engine) GetProjectTopology(ctx context.Context, projectID uuid.UUID) (*
 						Action:      fmt.Sprintf("Configure a valid health check strategy for service '%s' so readiness can be verified.", depSvc.Name),
 					})
 				}
+			}
+		}
+
+		// 4. Client-side browser URL diagnostics for frontend services
+		if s.Role == models.RoleFrontend && len(peerEnvMap) > 0 {
+			for k, v := range peerEnvMap {
+				kUpper := strings.ToUpper(k)
+				if kUpper == "NEXT_PUBLIC_API_URL" || kUpper == "VITE_API_URL" || kUpper == "REACT_APP_API_URL" || kUpper == "PUBLIC_API_URL" {
+					if isLocalhostString(v) || strings.Contains(strings.ToLower(v), "localhost:") || strings.Contains(v, "127.0.0.1:") {
+						diagnostics = append(diagnostics, TopologyDiagnostic{
+							Severity:    "warning",
+							Category:    "env_var",
+							ServiceName: s.Name,
+							Title:       fmt.Sprintf("Browser Variable '%s' Targets Localhost", k),
+							Message:     fmt.Sprintf("Variable '%s=%s' will cause remote visitors' browsers to send requests to their own machine rather than your application.", k, v),
+							Action:      "Set this variable to same-origin '/api' or omit it to allow ForgeLAB to inject same-origin routing automatically.",
+						})
+					}
+				}
+			}
+		}
+
+		// 5. Ingress reachability check for public services
+		isPublic := s.PublicExposed || s.Role == models.RoleFrontend || (s.CustomDomain != nil && *s.CustomDomain != "")
+		if isPublic {
+			if s.Status == models.ServiceStatusStopped || s.Status == models.ServiceStatusFailed {
+				diagnostics = append(diagnostics, TopologyDiagnostic{
+					Severity:    "warning",
+					Category:    "network",
+					ServiceName: s.Name,
+					Title:       fmt.Sprintf("Public Ingress Inactive for '%s'", s.Name),
+					Message:     fmt.Sprintf("Service '%s' has public ingress configured but is currently %s.", s.Name, s.Status),
+					Action:      fmt.Sprintf("Deploy or start service '%s' to make its ingress routes reachable.", s.Name),
+				})
 			}
 		}
 	}

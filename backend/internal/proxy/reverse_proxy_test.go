@@ -62,6 +62,15 @@ func TestGenerateCaddyfile(t *testing.T) {
 			TLSEnabled:  false,
 			ServiceName: "frontend",
 		},
+		{
+			Domain:      "app.example.com",
+			TargetHost:  "127.0.0.1",
+			TargetPort:  8080,
+			TLSEnabled:  false,
+			ServiceName: "backend",
+			PathPrefix:  "/api",
+			StripPrefix: true,
+		},
 	}
 
 	caddyfile := GenerateCaddyfile(routes)
@@ -70,6 +79,9 @@ func TestGenerateCaddyfile(t *testing.T) {
 	}
 	if !strings.Contains(caddyfile, "reverse_proxy 127.0.0.1:8081") {
 		t.Errorf("expected target host:port in Caddyfile")
+	}
+	if !strings.Contains(caddyfile, "handle_path /api/* {") {
+		t.Errorf("expected handle_path /api/* for stripped prefix in Caddyfile")
 	}
 	if !strings.Contains(caddyfile, "tls off") {
 		t.Errorf("expected tls off for app.example.com")

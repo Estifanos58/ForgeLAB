@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -272,6 +273,85 @@ func TestConnectionResolver_FrontendBrowserURL_NeverPrivateDockerDNS(t *testing.
 	// BACKEND_URL and BACKEND_INTERNAL_URL are still available for container SSR
 	assert.Equal(t, "http://backend:8080", envMap["BACKEND_URL"])
 	assert.Equal(t, "http://backend:8080", envMap["BACKEND_INTERNAL_URL"])
+}
+
+// TestConnectionResolver_SameOriginAPIDefault verifies that in the absence of custom domains
+// or dedicated preview URLs, browser-facing frontend variables default to same-origin "/api"
+// instead of localhost:HostPort.
+func TestConnectionResolver_SameOriginAPIDefault(t *testing.T) {
+	engine := &Engine{}
+	project := &models.Project{ID: uuid.New()}
+	backendHostPort := 9090
+	backendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "api",
+		Role:         models.RoleBackend,
+		InternalPort: 8080,
+		HostPort:     &backendHostPort,
+	}
+	frontendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "web",
+		Role:         models.RoleFrontend,
+		InternalPort: 3000,
+	}
+
+	allServices := []*models.Service{backendSvc, frontendSvc}
+	runtimeEnv := make(map[string]string)
+	redactor := logging.NewLogRedactor()
+
+	resolved := engine.resolveInterServiceConnectionEnv(context.Background(), project, frontendSvc, allServices, runtimeEnv, redactor, false, false)
+
+	envMap := make(map[string]string)
+	for _, env := range resolved {
+		parts := strings.SplitN(env, "=", 2)
+		if len(parts) == 2 {
+			envMap[parts[0]] = parts[1]
+		}
+	}
+
+	assert.Equal(t, "/api", envMap["NEXT_PUBLIC_API_URL"], "Browser API URL MUST default to same-origin /api")
+	assert.Equal(t, "/api", envMap["VITE_API_URL"], "Browser VITE API URL MUST default to same-origin /api")
+	assert.Equal(t, "/api", envMap["API_URL"], "Browser API URL MUST default to same-origin /api")
+	assert.Equal(t, "http://api:8080", envMap["BACKEND_URL"], "SSR BACKEND_URL must use Docker internal DNS")
+	assert.Equal(t, "http://api:8080", envMap["BACKEND_INTERNAL_URL"], "SSR BACKEND_INTERNAL_URL must use Docker internal DNS")
+	assert.NotContains(t, envMap["NEXT_PUBLIC_API_URL"], "localhost")
+}
+
+// TestConnectionResolver_HealLocalhostFrontendAPI verifies that localhost/loopback URLs
+// in frontend client-facing variables are auto-healed to same-origin paths.
+func TestConnectionResolver_HealLocalhostFrontendAPI(t *testing.T) {
+	engine := &Engine{}
+	project := &models.Project{ID: uuid.New()}
+	backendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "backend",
+		Role:         models.RoleBackend,
+		InternalPort: 8080,
+	}
+	frontendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "frontend",
+		Role:         models.RoleFrontend,
+		InternalPort: 3000,
+	}
+
+	allServices := []*models.Service{backendSvc, frontendSvc}
+	runtimeEnv := map[string]string{
+		"NEXT_PUBLIC_API_URL": "http://localhost:8080/api",
+		"VITE_API_URL":        "http://127.0.0.1:8080",
+		"BACKEND_URL":         "http://localhost:8080",
+	}
+
+	var logMsgs []string
+	engine.healLocalhostEnvironment(context.Background(), project, frontendSvc, allServices, runtimeEnv, nil, func(msg string) {
+		logMsgs = append(logMsgs, msg)
+	})
+
+	assert.Equal(t, "/api", runtimeEnv["NEXT_PUBLIC_API_URL"])
+	assert.Equal(t, "/api", runtimeEnv["VITE_API_URL"])
+	assert.Equal(t, "http://backend:8080", runtimeEnv["BACKEND_URL"])
+	assert.NotEmpty(t, logMsgs)
 }
 
 // TestInternalService_NeverPublicExposedByDefault verifies that infrastructure, workers,

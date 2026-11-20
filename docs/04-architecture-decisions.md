@@ -594,10 +594,13 @@ To maintain maintainability and clean boundaries, oversized files across the bac
   - `features/projects/`: Dedicated panels for domains (`domains-panel.tsx`), volumes & disk usage (`volumes-panel.tsx`), cached/historical runtime metrics (`runtime-metrics-panel.tsx`), service topology (`topology-section.tsx`), and sharing (`share-modal.tsx`).
 
 ### 14. Control-Plane Isolation, Gateway Security & Container Hardening
-- **Control-Plane Network Isolation:**
-  - The privileged ForgeLAB backend container is never attached to tenant application Docker networks.
-  - Public and local preview reverse-proxy routing resolves solely via container published `HostPort` bindings on loopback (`127.0.0.1:<hp>`) or `host.docker.internal:<hp>`.
+- **Control-Plane Network Isolation & Ingress Data Plane:**
+  - The privileged ForgeLAB backend container is never attached to tenant application Docker networks or the tenant ingress network, preserving Invariants 4 & 6.
+  - Dedicated Ingress Data Plane (`forgelab-ingress-net`): Public and custom-domain application containers attach to `forgelab-ingress-net` with aliases (`forgelab-app-<id>`, `forgelab-app-<proj[:8]>-<name>`).
+  - Containerized Ingress Resolution: In Docker environments, Caddy connects directly to container aliases on `forgelab-ingress-net` at `service.InternalPort`, completely eliminating the loopback-published host port reachability mismatch. In host-native environments, Caddy routes to published `HostPort` bindings (`127.0.0.1:<hp>`).
+  - Same-Origin `/api` by Default: Browser-facing variables (`NEXT_PUBLIC_API_URL`, `VITE_API_URL`, `API_URL`) default to same-origin `"/api"`. `healLocalhostEnvironment` auto-heals localhost targets to same-origin paths, ensuring shared links work from any remote visitor device without targeting the visitor's local machine.
   - Upstream resolution strictly validates and blocks routing to management services (:8080, :4142, :3000, :5432, :6379, the Docker socket, `forgelab-backend`, and `forgelab-frontend`).
+  - Consistent Tunnel Routers: `LocalRouter` (Yamux tunnel) and `ShareScopedRouter` (Cloudflare) enforce identical `StripPrefix`, `Location` redirect rewriting (re-mapping internal host/port to `https://<publicHost>`), and `Set-Cookie` domain sanitization.
 - **Proxy Trust & Dynamic CORS Security:**
   - Untrusted client requests have all forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) stripped before reaching routing middleware. Forwarding headers are parsed right-to-left exclusively when originating from configured trusted proxies (`RATE_LIMIT_TRUSTED_PROXIES`).
   - HSTS headers are applied strictly to direct TLS connections or verified trusted-proxy HTTPS requests.
