@@ -110,6 +110,10 @@ All entries currently reflect the unverified baseline (`NOT RECORDED`). As tests
 | **Persistent Volumes, Disk Usage, Backup & Restore** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests volume inspection, daemon disk usage, `.tar.gz` backup, `409 ErrVolumeInUse` enforcement, and archive bounds (`100MB`/`512MB`) |
 | **Metrics History, Redacted Audit Logs & Diagnostics** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests TTL-cached live metrics, background-sampled historical metrics, redacted `audit_logs`, and `/api/diagnostics` |
 | **Non-Root Hardening, BuildKit Safety & Queue Resilience** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests non-root backend user (UID 10001), Docker socket GID adaptation, BuildKit insecure entitlement rejection, explicit CSP WebSocket origins, pipelined queue recovery, and rate limit fallback observability |
+| **Authoritative Internal Port Resolution** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests single port resolver (`models.ResolveEffectivePort`) across container startup, `PORT` env, generated connection URLs, health checks, topology, and Caddy ingress |
+| **Compose Default Network Normalization** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests normalizing implicit `""` and explicit `"default"` networks to the identical Docker network (`forgelab-net-<projectID>`) with bidirectional DNS communication |
+| **Custom Network Isolation Enforcement** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests strict custom network isolation, non-attachment to common networks, preflight rejection of cross-network `depends_on`, and omitting misleading connection URLs |
+| **Blue-Green Ingress Staging Isolation** | IMPLEMENTED | NOT RECORDED | — | — | — | — | Tests candidate container attachment with candidate-only alias on `forgelab-ingress-net` and cutover to public aliases only after successful health checks |
 
 ---
 
@@ -2476,6 +2480,102 @@ Verify non-root backend container execution, dynamic Docker socket group permiss
 - **Date:** —
 - **Environment:** —
 - **Notes:** Automated unit and integration tests pass for multi-service internal DNS resolution, same-origin /api default, StripPrefix routing, redirect Location rewriting, Set-Cookie sanitization, and topology diagnostics; manual verification pending human execution on live multi-device setup.
+
+---
+
+### 51. Multi-Service Docker Network Isolation, Port Resolution, and Ingress Reliability
+
+#### Test Procedure 51.1 — Authoritative Internal Port Resolution & Runtime PORT Overrides
+1. Create a project with two services:
+   - `api`: Node.js or Python backend service configured with environment variable `PORT=4000`.
+   - `web`: Frontend service communicating with `api`.
+2. Deploy the project and observe the deployment logs and container startup:
+   - Confirm `api` container starts listening on internal port `4000`.
+   - Inspect the generated environment variables of `web`:
+     ```bash
+     docker exec <web-container-id> env | grep -E "API_PORT|BACKEND_INTERNAL_URL"
+     ```
+   - Confirm `API_PORT=4000` and `BACKEND_INTERNAL_URL=http://api:4000`.
+   - Confirm `web` does **not** receive `8080`.
+3. Verify inter-service TCP reachability:
+   - Run `wget -q -O - http://api:4000` (or `curl http://api:4000`) from inside the `web` container.
+   - Confirm the request succeeds with `200 OK`.
+4. Verify port 8080 refusal:
+   - Run `nc -z -w 1 api 8080` from inside the `web` container.
+   - Confirm connection is refused.
+
+#### Test Procedure 51.2 — Implicit vs. Explicit Compose Default Network Normalization
+1. Deploy a multi-service Compose project where:
+   - `service-a` does not specify any `networks` key (implicit default).
+   - `service-b` specifies:
+     ```yaml
+     networks:
+       - default
+     ```
+2. Inspect the Docker networks to which both containers are connected:
+   ```bash
+   docker inspect <service-a-container> --format '{{json .NetworkSettings.Networks}}'
+   docker inspect <service-b-container> --format '{{json .NetworkSettings.Networks}}'
+   ```
+3. Confirm that both containers are attached to the exact same Docker network:
+   `forgelab-net-<projectID>`.
+4. Confirm bidirectional DNS communication:
+   - Exec into `service-a`: `ping -c 1 service-b` and `nc -z -w 2 service-b <port>`.
+   - Exec into `service-b`: `ping -c 1 service-a` and `nc -z -w 2 service-a <port>`.
+   - Confirm both commands succeed.
+
+#### Test Procedure 51.3 — Custom Network Isolation & Cross-Network Dependency Preflight Rejection
+1. Deploy a project with custom networks declared in `docker-compose.yml`:
+   ```yaml
+   services:
+     frontend:
+       image: nginx:1.27-alpine
+       networks:
+         - frontend-net
+       depends_on:
+         - database
+     database:
+       image: postgres:16-alpine
+       networks:
+         - backend-net
+   networks:
+     frontend-net:
+     backend-net:
+   ```
+2. Trigger deployment via `POST /api/projects/{id}/deploy`:
+   - Confirm preflight validation rejects the deployment **before** container creation.
+   - Confirm the returned error message states:
+     `service 'frontend' depends on 'database', but they do not share an effective Docker network ([frontend-net] vs [backend-net]); attach both services to a shared network (e.g. 'default' or a common custom network) to allow communication`.
+3. Remove the invalid `depends_on` and deploy:
+   - Confirm `frontend` is attached strictly to `forgelab-net-<proj[:8]>-frontend-net`.
+   - Confirm `database` is attached strictly to `forgelab-net-<proj[:8]>-backend-net`.
+   - Confirm neither container is attached to the common project network or each other's custom network.
+   - Exec into `frontend`: attempt `ping -c 1 database` or `nc -z -w 2 database 5432`. Confirm resolution/connection fails completely, proving strict custom network isolation.
+
+#### Test Procedure 51.4 — Blue-Green Candidate Ingress Staging Isolation & Traffic Cutover
+1. For an active service with `deployment_mode: "blue_green"`, initiate a redeployment.
+2. In a separate terminal while health checks are running on the new Green container:
+   - Inspect `forgelab-ingress-net` endpoint settings for the Green candidate container:
+     ```bash
+     docker inspect <green-container-id> --format '{{json (index .NetworkSettings.Networks "forgelab-ingress-net").Aliases}}'
+     ```
+   - Confirm the container has the staging candidate alias: `forgelab-app-candidate-<deployID>`.
+   - Confirm the container does **not** have the public alias: `forgelab-app-<serviceID>`.
+3. Probe Caddy ingress:
+   - Send requests to the service's custom domain or preview URL.
+   - Confirm all requests route strictly to the existing Blue container throughout the healthcheck phase.
+4. Once health checks succeed:
+   - Observe automatic promotion and cutover.
+   - Inspect the Green container aliases: confirm it now holds `forgelab-app-<serviceID>` and `forgelab-app-<proj[:8]>-<serviceName>`.
+   - Confirm traffic now flows to the Green container with zero downtime.
+
+#### Verification Record (Section 51)
+- **Status:** NOT RECORDED
+- **Verified by:** —
+- **Date:** —
+- **Environment:** —
+- **Notes:** Automated unit tests (`backend/internal/models/port_resolver_test.go`, `backend/internal/docker/engine_networks_test.go`, `backend/internal/docker/connection_resolver_regression_test.go`) and 7 Docker-backed integration tests (`backend/internal/docker/multiservice_docker_integration_test.go`) pass; physical verification pending human manual execution on live host setup.
+
 
 
 

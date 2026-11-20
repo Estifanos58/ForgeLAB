@@ -2,11 +2,15 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
+
+	"github.com/forgelab/backend/internal/discovery"
 )
 
 // IngressNetworkName defines the isolated Docker network name used for ingress data plane traffic.
@@ -44,6 +48,7 @@ func (e *Engine) EnsureNetwork(ctx context.Context, networkName string, labels m
 // EnsureNetworkWithOptions creates or verifies a Docker network according to declared settings:
 // - If External is true: verifies the network already exists; fails if missing.
 // - If Internal is true: configures Docker bridge network with Internal: true (isolated from external traffic).
+// - Validates existing network driver and isolation settings instead of blindly accepting existing networks.
 // - Preserves project labels and handles pool exhaustion self-healing.
 func (e *Engine) EnsureNetworkWithOptions(ctx context.Context, networkName string, opts NetworkEnsureOptions) error {
 	if e.dockerClient == nil {
@@ -55,9 +60,15 @@ func (e *Engine) EnsureNetworkWithOptions(ctx context.Context, networkName strin
 		driver = "bridge"
 	}
 
-	// 1. Inspect check
-	_, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{})
+	// 1. Inspect check and validate driver and isolation settings
+	inspectRes, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{})
 	if inspectErr == nil {
+		if driver != "" && inspectRes.Network.Driver != "" && inspectRes.Network.Driver != driver {
+			return fmt.Errorf("existing Docker network '%s' driver mismatch: expected '%s', found '%s'", networkName, driver, inspectRes.Network.Driver)
+		}
+		if inspectRes.Network.Internal != opts.Internal {
+			return fmt.Errorf("existing Docker network '%s' isolation mismatch: expected internal=%t, found internal=%t", networkName, opts.Internal, inspectRes.Network.Internal)
+		}
 		return nil
 	}
 
@@ -81,7 +92,13 @@ func (e *Engine) EnsureNetworkWithOptions(ctx context.Context, networkName strin
 	// 3. Handle conflict / already exists (concurrent worker created it)
 	errStr := strings.ToLower(err.Error())
 	if strings.Contains(errStr, "already exists") || strings.Contains(errStr, "conflict") {
-		if _, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{}); inspectErr == nil {
+		if inspectRes, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{}); inspectErr == nil {
+			if driver != "" && inspectRes.Network.Driver != "" && inspectRes.Network.Driver != driver {
+				return fmt.Errorf("existing Docker network '%s' driver mismatch: expected '%s', found '%s'", networkName, driver, inspectRes.Network.Driver)
+			}
+			if inspectRes.Network.Internal != opts.Internal {
+				return fmt.Errorf("existing Docker network '%s' isolation mismatch: expected internal=%t, found internal=%t", networkName, opts.Internal, inspectRes.Network.Internal)
+			}
 			return nil
 		}
 	}
@@ -97,7 +114,13 @@ func (e *Engine) EnsureNetworkWithOptions(ctx context.Context, networkName strin
 			return nil
 		}
 		if strings.Contains(strings.ToLower(retryErr.Error()), "already exists") || strings.Contains(strings.ToLower(retryErr.Error()), "conflict") {
-			if _, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{}); inspectErr == nil {
+			if inspectRes, inspectErr := e.dockerClient.NetworkInspect(ctx, networkName, client.NetworkInspectOptions{}); inspectErr == nil {
+				if driver != "" && inspectRes.Network.Driver != "" && inspectRes.Network.Driver != driver {
+					return fmt.Errorf("existing Docker network '%s' driver mismatch: expected '%s', found '%s'", networkName, driver, inspectRes.Network.Driver)
+				}
+				if inspectRes.Network.Internal != opts.Internal {
+					return fmt.Errorf("existing Docker network '%s' isolation mismatch: expected internal=%t, found internal=%t", networkName, opts.Internal, inspectRes.Network.Internal)
+				}
 				return nil
 			}
 		}
@@ -141,4 +164,118 @@ func (e *Engine) PruneDanglingNetworks(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ExtractNetworkConfigMap parses NetworkConfigs from project's deployment plan JSON.
+func ExtractNetworkConfigMap(planJSON []byte) map[string]discovery.NetworkConfig {
+	res := make(map[string]discovery.NetworkConfig)
+	if len(planJSON) == 0 || string(planJSON) == "{}" {
+		return res
+	}
+	var plan discovery.DeploymentPlan
+	if err := json.Unmarshal(planJSON, &plan); err == nil {
+		for _, nc := range plan.NetworkConfigs {
+			res[nc.Name] = nc
+		}
+	}
+	return res
+}
+
+// ResolveDockerNetworkName resolves a compose network key (e.g. "", "default", "frontend-net")
+// to its authoritative Docker network name and options.
+// Normalizes implicit and explicit "default" networks so they map to the same Docker network.
+// Preserves custom network isolation, aliases, external networks, and their actual Docker names (name:).
+func ResolveDockerNetworkName(projectID uuid.UUID, composeNetName string, netConfigMap map[string]discovery.NetworkConfig) (string, NetworkEnsureOptions) {
+	cleanNet := strings.TrimSpace(composeNetName)
+	projIDStr := projectID.String()
+	shortID := projIDStr
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+
+	opts := NetworkEnsureOptions{
+		Driver:   "bridge",
+		Internal: false,
+		External: false,
+		Labels: map[string]string{
+			"forgelab.project_id": projIDStr,
+		},
+	}
+
+	if cleanNet == "" || cleanNet == "default" {
+		opts.Labels["forgelab.network"] = "default"
+		defaultDockerNet := fmt.Sprintf("forgelab-net-%s", projIDStr)
+		if nc, exists := netConfigMap["default"]; exists {
+			if nc.Driver != "" {
+				opts.Driver = nc.Driver
+			}
+			opts.Internal = nc.Internal
+			opts.External = nc.External
+			if strings.TrimSpace(nc.DockerName) != "" {
+				defaultDockerNet = strings.TrimSpace(nc.DockerName)
+			} else if nc.External {
+				defaultDockerNet = "default"
+			}
+		}
+		return defaultDockerNet, opts
+	}
+
+	opts.Labels["forgelab.network"] = cleanNet
+	nc, isDeclared := netConfigMap[cleanNet]
+	var dockerNetName string
+	if isDeclared {
+		if nc.Driver != "" {
+			opts.Driver = nc.Driver
+		}
+		opts.Internal = nc.Internal
+		opts.External = nc.External
+		if strings.TrimSpace(nc.DockerName) != "" {
+			dockerNetName = strings.TrimSpace(nc.DockerName)
+		} else if nc.External {
+			dockerNetName = cleanNet
+		} else {
+			dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", shortID, cleanNet)
+		}
+	} else {
+		dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", shortID, cleanNet)
+	}
+
+	return dockerNetName, opts
+}
+
+// GetEffectiveDockerNetworks resolves all declared networks for a service to their actual Docker network names.
+// If service has no declared networks, it returns the normalized default project network.
+func GetEffectiveDockerNetworks(projectID uuid.UUID, serviceNetworks []string, netConfigMap map[string]discovery.NetworkConfig) []string {
+	if len(serviceNetworks) == 0 {
+		defaultNet, _ := ResolveDockerNetworkName(projectID, "default", netConfigMap)
+		return []string{defaultNet}
+	}
+
+	seen := make(map[string]bool)
+	var result []string
+	for _, net := range serviceNetworks {
+		dockerNet, _ := ResolveDockerNetworkName(projectID, net, netConfigMap)
+		if !seen[dockerNet] {
+			seen[dockerNet] = true
+			result = append(result, dockerNet)
+		}
+	}
+	return result
+}
+
+// DoServicesShareNetwork checks if two services share at least one effective Docker network.
+func DoServicesShareNetwork(projectID uuid.UUID, s1Nets, s2Nets []string, netConfigMap map[string]discovery.NetworkConfig) bool {
+	eff1 := GetEffectiveDockerNetworks(projectID, s1Nets, netConfigMap)
+	eff2 := GetEffectiveDockerNetworks(projectID, s2Nets, netConfigMap)
+
+	set2 := make(map[string]bool, len(eff2))
+	for _, n := range eff2 {
+		set2[n] = true
+	}
+	for _, n := range eff1 {
+		if set2[n] {
+			return true
+		}
+	}
+	return false
 }

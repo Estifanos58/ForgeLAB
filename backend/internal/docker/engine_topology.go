@@ -74,7 +74,8 @@ func (e *Engine) GetProjectTopology(ctx context.Context, projectID uuid.UUID) (*
 }
 
 func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svcs []*models.Service) (*ProjectTopologyResponse, error) {
-	primaryNet := fmt.Sprintf("forgelab-net-%s", project.ID.String())
+	netConfigMap := ExtractNetworkConfigMap(project.DeploymentPlan)
+	primaryNet, _ := ResolveDockerNetworkName(project.ID, "default", netConfigMap)
 
 	// Build DAG nodes
 	svcMap := make(map[string]*models.Service, len(svcs))
@@ -104,6 +105,20 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 		if s.HealthCheckPath != nil && *s.HealthCheckPath != "" {
 			hcPath = *s.HealthCheckPath
 		}
+
+		sDockerNets := GetEffectiveDockerNetworks(project.ID, s.Networks, netConfigMap)
+		sNetName := primaryNet
+		if len(sDockerNets) > 0 {
+			sNetName = sDockerNets[0]
+		}
+		var sEnv map[string]string
+		if e.secretService != nil {
+			if m, _, err := e.secretService.GetDecryptedEnvMap(ctx, project.ID, &s.ID, models.EnvScopeRuntime); err == nil {
+				sEnv = m
+			}
+		}
+		effInternalPort := models.ResolveEffectivePort(s.Name, s.Image, s.InternalPort, sEnv)
+
 		node := TopologyServiceNode{
 			ID:                  s.ID,
 			Name:                s.Name,
@@ -111,10 +126,10 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 			Classification:      s.Classification,
 			Status:              s.Status,
 			InternalHostname:    s.Name,
-			InternalPort:        s.InternalPort,
+			InternalPort:        effInternalPort,
 			HostPort:            s.HostPort,
 			PreviewURL:          s.PreviewURL,
-			NetworkName:         primaryNet,
+			NetworkName:         sNetName,
 			NetworkAliases:      []string{s.Name},
 			ContainerID:         s.ContainerID,
 			HealthStrategy:      s.HealthStrategy,
@@ -215,6 +230,14 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 				strings.Contains(depLower, "mysql") || strings.Contains(depLower, "mariadb") ||
 				strings.Contains(depLower, "mongo")
 
+			var depEnv map[string]string
+			if e.secretService != nil {
+				if m, _, err := e.secretService.GetDecryptedEnvMap(ctx, project.ID, &depSvc.ID, models.EnvScopeRuntime); err == nil {
+					depEnv = m
+				}
+			}
+			depIntPort := models.ResolveEffectivePort(depSvc.Name, depSvc.Image, depSvc.InternalPort, depEnv)
+
 			if isDB {
 				hasConnURL := false
 				for k := range peerEnvMap {
@@ -231,8 +254,8 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 						Category:    "env_var",
 						ServiceName: s.Name,
 						Title:       fmt.Sprintf("Database Connection Variable For '%s'", depSvc.Name),
-						Message:     fmt.Sprintf("Service '%s' connects to '%s' at internal hostname '%s:%d'.", s.Name, depSvc.Name, depSvc.Name, depSvc.InternalPort),
-						Action:      fmt.Sprintf("ForgeLAB provides internal DNS '%s' on port %d; ensure '%s' reads %s_URL or DATABASE_URL.", depSvc.Name, depSvc.InternalPort, s.Name, strings.ToUpper(depSvc.Name)),
+						Message:     fmt.Sprintf("Service '%s' connects to '%s' at internal hostname '%s:%d'.", s.Name, depSvc.Name, depSvc.Name, depIntPort),
+						Action:      fmt.Sprintf("ForgeLAB provides internal DNS '%s' on port %d; ensure '%s' reads %s_URL or DATABASE_URL.", depSvc.Name, depIntPort, s.Name, strings.ToUpper(depSvc.Name)),
 					})
 				}
 			}
@@ -255,36 +278,22 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 						Category:    "env_var",
 						ServiceName: s.Name,
 						Title:       fmt.Sprintf("Redis Connection Variable For '%s'", depSvc.Name),
-						Message:     fmt.Sprintf("Service '%s' connects to Redis '%s' at internal hostname '%s:%d'.", s.Name, depSvc.Name, depSvc.Name, depSvc.InternalPort),
-						Action:      fmt.Sprintf("ForgeLAB provides internal DNS '%s' on port %d; ensure '%s' reads REDIS_URL (e.g. redis://%s:%d).", depSvc.Name, depSvc.InternalPort, s.Name, depSvc.Name, depSvc.InternalPort),
+						Message:     fmt.Sprintf("Service '%s' connects to Redis '%s' at internal hostname '%s:%d'.", s.Name, depSvc.Name, depSvc.Name, depIntPort),
+						Action:      fmt.Sprintf("ForgeLAB provides internal DNS '%s' on port %d; ensure '%s' reads REDIS_URL (e.g. redis://%s:%d).", depSvc.Name, depIntPort, s.Name, depSvc.Name, depIntPort),
 					})
 				}
 			}
 
-			// Check network connectivity: if services declare explicit custom networks, ensure they share at least one
-			if len(s.Networks) > 0 && len(depSvc.Networks) > 0 {
-				sharedNet := false
-				for _, netA := range s.Networks {
-					for _, netB := range depSvc.Networks {
-						if netA == netB {
-							sharedNet = true
-							break
-						}
-					}
-					if sharedNet {
-						break
-					}
-				}
-				if !sharedNet {
-					diagnostics = append(diagnostics, TopologyDiagnostic{
-						Severity:    "error",
-						Category:    "network",
-						ServiceName: s.Name,
-						Title:       fmt.Sprintf("Network Isolation Collision with '%s'", depSvc.Name),
-						Message:     fmt.Sprintf("Service '%s' depends on '%s', but they do not share any common network (%v vs %v).", s.Name, depSvc.Name, s.Networks, depSvc.Networks),
-						Action:      fmt.Sprintf("Add a common network to both '%s' and '%s' to allow internal DNS and TCP communication.", s.Name, depSvc.Name),
-					})
-				}
+			// Check network connectivity: verify services share at least one effective Docker network
+			if !DoServicesShareNetwork(project.ID, s.Networks, depSvc.Networks, netConfigMap) {
+				diagnostics = append(diagnostics, TopologyDiagnostic{
+					Severity:    "error",
+					Category:    "network",
+					ServiceName: s.Name,
+					Title:       fmt.Sprintf("Network Isolation Collision with '%s'", depSvc.Name),
+					Message:     fmt.Sprintf("Service '%s' depends on '%s', but they do not share any effective Docker network (%v vs %v).", s.Name, depSvc.Name, s.Networks, depSvc.Networks),
+					Action:      fmt.Sprintf("Add a common network to both '%s' and '%s' to allow internal DNS and TCP communication.", s.Name, depSvc.Name),
+				})
 			}
 
 			// Check dependency readiness condition: if service_healthy is requested, verify upstream has health checks
@@ -332,6 +341,26 @@ func (e *Engine) buildTopology(ctx context.Context, project *models.Project, svc
 					Title:       fmt.Sprintf("Public Ingress Inactive for '%s'", s.Name),
 					Message:     fmt.Sprintf("Service '%s' has public ingress configured but is currently %s.", s.Name, s.Status),
 					Action:      fmt.Sprintf("Deploy or start service '%s' to make its ingress routes reachable.", s.Name),
+				})
+			}
+		}
+
+		// 6. Check for multiple backend ambiguity
+		if s.Role == models.RoleFrontend {
+			var reachableBackends []string
+			for _, peer := range svcs {
+				if peer.ID != s.ID && peer.Role == models.RoleBackend && DoServicesShareNetwork(project.ID, s.Networks, peer.Networks, netConfigMap) {
+					reachableBackends = append(reachableBackends, peer.Name)
+				}
+			}
+			if len(reachableBackends) > 1 {
+				diagnostics = append(diagnostics, TopologyDiagnostic{
+					Severity:    "info",
+					Category:    "env_var",
+					ServiceName: s.Name,
+					Title:       "Multiple Backend Services Detected",
+					Message:     fmt.Sprintf("Multiple backend services detected (%s). Use service-specific environment variables (e.g. %s_URL) to connect to specific backends instead of ambiguous BACKEND_URL.", strings.Join(reachableBackends, ", "), strings.ToUpper(reachableBackends[0])),
+					Action:      fmt.Sprintf("ForgeLAB provides service-specific variables (%s_URL, etc.) for each backend.", strings.ToUpper(reachableBackends[0])),
 				})
 			}
 		}

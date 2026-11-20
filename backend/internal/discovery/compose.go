@@ -157,19 +157,26 @@ func ParseComposeFile(filePath, repoRoot string) (*DiscoveredTopology, []Discove
 	var networks []NetworkConfig
 	for netName, netCfg := range raw.Networks {
 		isExt := false
+		dockerName := strings.TrimSpace(netCfg.Name)
 		if netCfg.External != nil {
 			switch ext := netCfg.External.(type) {
 			case bool:
 				isExt = ext
+			case map[string]interface{}:
+				isExt = true
+				if n, ok := ext["name"].(string); ok && strings.TrimSpace(n) != "" {
+					dockerName = strings.TrimSpace(n)
+				}
 			default:
 				isExt = true
 			}
 		}
 		networks = append(networks, NetworkConfig{
-			Name:     netName,
-			Driver:   netCfg.Driver,
-			Internal: netCfg.Internal,
-			External: isExt,
+			Name:       netName,
+			DockerName: dockerName,
+			Driver:     netCfg.Driver,
+			Internal:   netCfg.Internal,
+			External:   isExt,
 		})
 	}
 	if len(networks) == 0 {
@@ -363,6 +370,18 @@ func parseComposeService(name string, raw RawComposeService, repoRoot, composeDi
 	explicitEnvVars := parseEnvironment(raw.Environment, name, lookup)
 	envFileVars := parseEnvFiles(raw.EnvFile, repoRoot, composeDir, name)
 	envVars := mergeEnvironment(envFileVars, explicitEnvVars)
+
+	// If ports didn't explicitly specify internalPort, or if internalPort is 8080, check if PORT was declared in env
+	if internalPort <= 0 || internalPort == 8080 {
+		for _, env := range envVars {
+			if env.Key == "PORT" {
+				if p, err := strconv.Atoi(strings.TrimSpace(env.RawValue)); err == nil && p > 0 && p <= 65535 {
+					internalPort = p
+					break
+				}
+			}
+		}
+	}
 
 	// Commands
 	if raw.Command != nil {

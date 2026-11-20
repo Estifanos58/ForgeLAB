@@ -64,6 +64,9 @@ services:
       - "${BACKEND_PORT_BINDING:-127.0.0.1:8080}:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - ingress
     environment:
       APP_ENV: ${APP_ENV:-development}
       SERVER_PORT: 8080

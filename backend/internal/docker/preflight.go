@@ -179,6 +179,51 @@ func ValidateDeploymentPreflight(ctx context.Context, opts PreflightOptions) err
 		}
 	}
 
+	// Validate service network connectivity for depends_on relationships
+	var planJSON []byte
+	var projectID uuid.UUID
+	if opts.Project != nil {
+		planJSON = opts.Project.DeploymentPlan
+		projectID = opts.Project.ID
+	}
+	netConfigMap := ExtractNetworkConfigMap(planJSON)
+
+	deploysByName := make(map[string]*models.ServiceDeployment)
+	for _, sd := range opts.Deployments {
+		deploysByName[sd.ServiceName] = sd
+	}
+
+	for _, sd := range opts.Deployments {
+		var sNets []string
+		if len(sd.Networks) > 0 {
+			sNets = sd.Networks
+		} else if svc := opts.ServicesMap[sd.ServiceName]; svc != nil && len(svc.Networks) > 0 {
+			sNets = svc.Networks
+		}
+
+		for _, depName := range sd.DependsOn {
+			var depNets []string
+			if depSD, ok := deploysByName[depName]; ok {
+				if len(depSD.Networks) > 0 {
+					depNets = depSD.Networks
+				} else if depSvc := opts.ServicesMap[depName]; depSvc != nil && len(depSvc.Networks) > 0 {
+					depNets = depSvc.Networks
+				}
+			} else if depSvc := opts.ServicesMap[depName]; depSvc != nil {
+				depNets = depSvc.Networks
+			}
+
+			if !DoServicesShareNetwork(projectID, sNets, depNets, netConfigMap) {
+				return &PreflightValidationError{
+					ServiceName: sd.ServiceName,
+					Field:       "depends_on",
+					Message: fmt.Sprintf("invalid dependency relationship: service '%s' depends on '%s', but they do not share an effective Docker network (%v vs %v); attach both services to a shared network (e.g. 'default' or a common custom network) to allow communication",
+						sd.ServiceName, depName, sNets, depNets),
+				}
+			}
+		}
+	}
+
 	// 4. Service-specific preflight checks
 	for _, sd := range opts.Deployments {
 		var svc *models.Service

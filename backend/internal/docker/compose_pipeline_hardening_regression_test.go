@@ -233,6 +233,97 @@ func TestRegression_InterServiceConnection_MongoDefaultPort(t *testing.T) {
 	assert.Equal(t, "27017", envMap["MONGODB_PORT"])
 }
 
+// TestRegression_InterServiceConnection_MongoWithSharedPortInEnv verifies that when a project has
+// PORT=8080 in shared/project-level environment (e.g. from a monorepo root .env file), the MongoDB
+// peer port and connection strings are NOT corrupted to 8080 and strictly preserve MongoDB port 27017.
+func TestRegression_InterServiceConnection_MongoWithSharedPortInEnv(t *testing.T) {
+	projID := uuid.New()
+	mongoSvcID := uuid.New()
+	backendSvcID := uuid.New()
+
+	mockSL := &mockSecretLookup{
+		envMaps: map[uuid.UUID]map[string]string{
+			mongoSvcID: {
+				"PORT":                "8080",
+				"MONGO_ROOT_USERNAME": "kasina_admin",
+				"MONGO_ROOT_PASSWORD": "kasina_dev_password_2026",
+				"MONGODB_NAME":        "chat_app",
+			},
+		},
+	}
+	eng := &Engine{}
+	eng.SetSecretLookup(mockSL)
+
+	project := &models.Project{
+		ID:   projID,
+		Name: "kasina",
+	}
+
+	mongoSvc := &models.Service{
+		ID:             mongoSvcID,
+		ProjectID:      projID,
+		Name:           "mongodb",
+		Image:          "mongo:7.0",
+		Classification: models.ClassificationInfrastructure,
+		InternalPort:   8080, // Defaulted to 8080 during compose import without explicit ports
+	}
+
+	backendSvc := &models.Service{
+		ID:             backendSvcID,
+		ProjectID:      projID,
+		Name:           "backend",
+		Classification: models.ClassificationApplication,
+		InternalPort:   8080,
+	}
+
+	allServices := []*models.Service{mongoSvc, backendSvc}
+
+	backendEnv := map[string]string{
+		"PORT":                "8080",
+		"MONGO_ROOT_USERNAME": "kasina_admin",
+		"MONGO_ROOT_PASSWORD": "kasina_dev_password_2026",
+		"MONGODB_NAME":        "chat_app",
+	}
+
+	redactor := logging.NewLogRedactor()
+	injectedEnv := eng.resolveInterServiceConnectionEnv(
+		context.Background(),
+		project,
+		backendSvc,
+		allServices,
+		backendEnv,
+		redactor,
+		false,
+		false,
+	)
+
+	envMap := make(map[string]string)
+	for _, kv := range injectedEnv {
+		parts := strings.SplitN(kv, "=", 2)
+		if len(parts) == 2 {
+			envMap[parts[0]] = parts[1]
+		}
+	}
+
+	assert.Contains(t, envMap, "MONGODB_URL")
+	mongoURL := envMap["MONGODB_URL"]
+	assert.Contains(t, mongoURL, ":27017", "MongoDB connection string must use port 27017 even if PORT=8080 is in environment")
+	assert.NotContains(t, mongoURL, ":8080", "MongoDB connection string must NEVER use application port 8080")
+	assert.Contains(t, mongoURL, "mongodb://kasina_admin:kasina_dev_password_2026@")
+	assert.Contains(t, mongoURL, "authSource=admin")
+	assert.Contains(t, mongoURL, "/chat_app")
+
+	assert.Equal(t, mongoURL, envMap["MONGODB_CONNECTION_STRING"])
+	assert.Equal(t, mongoURL, envMap["MONGODB_URI"])
+	assert.Equal(t, mongoURL, envMap["MONGO_URL"])
+	assert.Equal(t, mongoURL, envMap["SPRING_DATA_MONGODB_URI"])
+
+	assert.Equal(t, "mongodb", envMap["MONGO_HOST"])
+	assert.Equal(t, "27017", envMap["MONGO_PORT"])
+	assert.Equal(t, "mongodb", envMap["MONGODB_HOST"])
+	assert.Equal(t, "27017", envMap["MONGODB_PORT"])
+}
+
 // TestRegression_RuntimeEnvMap_ResolvesAndUnescapesVariables verifies that ResolveEnvMap
 // correctly interpolates variables and unescapes double dollar signs.
 func TestRegression_RuntimeEnvMap_ResolvesAndUnescapesVariables(t *testing.T) {

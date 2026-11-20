@@ -39,10 +39,11 @@ type VolumeMountConfig = models.VolumeMountConfig
 
 // NetworkConfig defines a declared Docker network
 type NetworkConfig struct {
-	Name     string `json:"name"`
-	Driver   string `json:"driver,omitempty"`
-	Internal bool   `json:"internal,omitempty"`
-	External bool   `json:"external,omitempty"`
+	Name       string `json:"name"`
+	DockerName string `json:"docker_name,omitempty"` // Explicit actual Docker network name (e.g. from name:)
+	Driver     string `json:"driver,omitempty"`
+	Internal   bool   `json:"internal,omitempty"`
+	External   bool   `json:"external,omitempty"`
 }
 
 // EnvironmentProvenance tracks the origin and conflict status of an environment variable

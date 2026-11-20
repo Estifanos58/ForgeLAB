@@ -28,10 +28,20 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 ) []string {
 	var svcEnv []string
 
-	// Identify all database and cache services in the project to avoid ambiguous automatic selection
+	netConfigMap := ExtractNetworkConfigMap(project.DeploymentPlan)
+	sNets := service.Networks
+
+	// Identify all database, cache, and backend services that share an effective network with this service
 	var dbServices []*models.Service
 	var redisServices []*models.Service
+	var reachableBackendServices []*models.Service
 	for _, p := range allProjectServices {
+		if p.ID == service.ID {
+			continue
+		}
+		if !DoServicesShareNetwork(project.ID, sNets, p.Networks, netConfigMap) {
+			continue
+		}
 		pNameLower := strings.ToLower(p.Name)
 		pImageLower := strings.ToLower(p.Image)
 		isDB := strings.Contains(pNameLower, "postgres") || strings.Contains(pImageLower, "postgres") ||
@@ -46,11 +56,23 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 		if isCache {
 			redisServices = append(redisServices, p)
 		}
+		if p.Role == models.RoleBackend {
+			reachableBackendServices = append(reachableBackendServices, p)
+		}
 	}
 	isSingleDB := len(dbServices) == 1
 	isSingleRedis := len(redisServices) == 1
+	isSingleBackend := len(reachableBackendServices) == 1
 
 	for _, peer := range allProjectServices {
+		if peer.ID == service.ID {
+			continue
+		}
+		// Invariant: Do not generate misleading connection variables if services do not share an effective network!
+		if !DoServicesShareNetwork(project.ID, sNets, peer.Networks, netConfigMap) {
+			continue
+		}
+
 		peerNameLower := strings.ToLower(peer.Name)
 		peerImageLower := strings.ToLower(peer.Image)
 		isPostgres := strings.Contains(peerNameLower, "postgres") || strings.Contains(peerImageLower, "postgres")
@@ -58,37 +80,23 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 		isMySQL := strings.Contains(peerNameLower, "mysql") || strings.Contains(peerNameLower, "mariadb") || strings.Contains(peerImageLower, "mysql") || strings.Contains(peerImageLower, "mariadb")
 		isMongo := strings.Contains(peerNameLower, "mongo") || strings.Contains(peerImageLower, "mongo")
 
-		peerIntPort := peer.InternalPort
-		if peerIntPort <= 0 || peerIntPort == 8080 {
-			switch {
-			case isMongo:
-				peerIntPort = 27017
-			case isPostgres:
-				peerIntPort = 5432
-			case isMySQL:
-				peerIntPort = 3306
-			case isRedis:
-				peerIntPort = 6379
-			default:
-				if peerIntPort <= 0 {
-					peerIntPort = 8080
-				}
-			}
-		}
-		upperName := strings.ToUpper(strings.ReplaceAll(peer.Name, "-", "_"))
-		svcEnv = append(svcEnv, fmt.Sprintf("%s_HOST=%s", upperName, peer.Name))
-		svcEnv = append(svcEnv, fmt.Sprintf("%s_PORT=%d", upperName, peerIntPort))
-
 		// Query target peer service's own configuration and secrets (not the consumer's environment!)
 		var peerEnvMap map[string]string
-		if e.secretService != nil {
-			if m, _, err := e.secretService.GetDecryptedEnvMap(execCtx, project.ID, &peer.ID, models.EnvScopeRuntime); err == nil && len(m) > 0 {
+		if sl := e.getSecretLookup(); sl != nil {
+			if m, _, err := sl.GetDecryptedEnvMap(execCtx, project.ID, &peer.ID, models.EnvScopeRuntime); err == nil && len(m) > 0 {
 				peerEnvMap = m
 			}
 		}
 		if peerEnvMap == nil {
 			peerEnvMap = make(map[string]string)
 		}
+
+		// Authoritatively resolve peer's internal port (checking PORT in peer's environment/secrets)
+		peerIntPort := models.ResolveEffectivePort(peer.Name, peer.Image, peer.InternalPort, peerEnvMap)
+
+		upperName := strings.ToUpper(strings.ReplaceAll(peer.Name, "-", "_"))
+		svcEnv = append(svcEnv, fmt.Sprintf("%s_HOST=%s", upperName, peer.Name))
+		svcEnv = append(svcEnv, fmt.Sprintf("%s_PORT=%d", upperName, peerIntPort))
 
 		lookupVal := func(keys ...string) string {
 			for _, k := range keys {
@@ -275,35 +283,38 @@ func (e *Engine) resolveInterServiceConnectionEnv(
 		}
 
 		if peer.Role == models.RoleBackend {
-			svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_INTERNAL_URL=http://%s:%d", peer.Name, peerIntPort))
-			if service.Role == models.RoleFrontend {
-				// Browser-facing frontend requests default to same-origin "/api" unless a dedicated custom domain
-				// or distinct preview URL is explicitly bound to the peer.
-				// Same-origin "/api" completely eliminates CORS requirements and ensures shared applications work
-				// seamlessly from any remote device without targeting the visitor's localhost.
-				browserURL := "/api"
-				if peer.CustomDomain != nil && *peer.CustomDomain != "" {
-					browserURL = fmt.Sprintf("https://%s", *peer.CustomDomain)
-				} else if peer.PreviewURL != nil && *peer.PreviewURL != "" && (service.PreviewURL == nil || *service.PreviewURL != *peer.PreviewURL) {
-					browserURL = *peer.PreviewURL
-				}
+			// Always provide service-specific backend URLs and endpoints
+			svcEnv = append(svcEnv, fmt.Sprintf("%s_URL=http://%s:%d", upperName, peer.Name, peerIntPort))
+			svcEnv = append(svcEnv, fmt.Sprintf("%s_INTERNAL_URL=http://%s:%d", upperName, peer.Name, peerIntPort))
 
-				if _, ok := runtimeEnvMap["NEXT_PUBLIC_API_URL"]; !ok {
-					svcEnv = append(svcEnv, fmt.Sprintf("NEXT_PUBLIC_API_URL=%s", browserURL))
-				}
-				if _, ok := runtimeEnvMap["VITE_API_URL"]; !ok {
-					svcEnv = append(svcEnv, fmt.Sprintf("VITE_API_URL=%s", browserURL))
-				}
-				if _, ok := runtimeEnvMap["API_URL"]; !ok {
-					svcEnv = append(svcEnv, fmt.Sprintf("API_URL=%s", browserURL))
-				}
-				// Provide container-to-container backend URL for server-side rendering (SSR)
-				if _, ok := runtimeEnvMap["BACKEND_URL"]; !ok {
+			// Unambiguous selection: only set generic BACKEND_INTERNAL_URL, BACKEND_URL, and API_URL when exactly 1 reachable backend exists
+			if isSingleBackend {
+				svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_INTERNAL_URL=http://%s:%d", peer.Name, peerIntPort))
+				if service.Role == models.RoleFrontend {
+					browserURL := "/api"
+					if peer.CustomDomain != nil && *peer.CustomDomain != "" {
+						browserURL = fmt.Sprintf("https://%s", *peer.CustomDomain)
+					} else if peer.PreviewURL != nil && *peer.PreviewURL != "" && (service.PreviewURL == nil || *service.PreviewURL != *peer.PreviewURL) {
+						browserURL = *peer.PreviewURL
+					}
+
+					if _, ok := runtimeEnvMap["NEXT_PUBLIC_API_URL"]; !ok {
+						svcEnv = append(svcEnv, fmt.Sprintf("NEXT_PUBLIC_API_URL=%s", browserURL))
+					}
+					if _, ok := runtimeEnvMap["VITE_API_URL"]; !ok {
+						svcEnv = append(svcEnv, fmt.Sprintf("VITE_API_URL=%s", browserURL))
+					}
+					if _, ok := runtimeEnvMap["API_URL"]; !ok {
+						svcEnv = append(svcEnv, fmt.Sprintf("API_URL=%s", browserURL))
+					}
+					// Provide container-to-container backend URL for server-side rendering (SSR)
+					if _, ok := runtimeEnvMap["BACKEND_URL"]; !ok {
+						svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_URL=http://%s:%d", peer.Name, peerIntPort))
+					}
+				} else {
 					svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_URL=http://%s:%d", peer.Name, peerIntPort))
+					svcEnv = append(svcEnv, fmt.Sprintf("API_URL=http://%s:%d", peer.Name, peerIntPort))
 				}
-			} else {
-				svcEnv = append(svcEnv, fmt.Sprintf("BACKEND_URL=http://%s:%d", peer.Name, peerIntPort))
-				svcEnv = append(svcEnv, fmt.Sprintf("API_URL=http://%s:%d", peer.Name, peerIntPort))
 			}
 		}
 	}
@@ -343,8 +354,15 @@ func (e *Engine) healLocalhostEnvironment(
 	var redisPeers []*models.Service
 	var backendPeers []*models.Service
 
+	netConfigMap := ExtractNetworkConfigMap(project.DeploymentPlan)
+	sNets := service.Networks
+
 	for _, p := range allProjectServices {
 		if p.ID == service.ID {
+			continue
+		}
+		// Invariant: Do not auto-heal localhost to unreachable peers on isolated networks
+		if !DoServicesShareNetwork(project.ID, sNets, p.Networks, netConfigMap) {
 			continue
 		}
 		pNameLower := strings.ToLower(p.Name)
@@ -370,8 +388,8 @@ func (e *Engine) healLocalhostEnvironment(
 			return env
 		}
 		m := make(map[string]string)
-		if e.secretService != nil {
-			if decrypted, _, err := e.secretService.GetDecryptedEnvMap(execCtx, project.ID, &p.ID, models.EnvScopeRuntime); err == nil && len(decrypted) > 0 {
+		if sl := e.getSecretLookup(); sl != nil {
+			if decrypted, _, err := sl.GetDecryptedEnvMap(execCtx, project.ID, &p.ID, models.EnvScopeRuntime); err == nil && len(decrypted) > 0 {
 				m = decrypted
 			}
 		}
@@ -380,10 +398,15 @@ func (e *Engine) healLocalhostEnvironment(
 	}
 
 	getPeerPort := func(p *models.Service, defaultPort int) int {
-		if p.InternalPort > 0 && p.InternalPort != 8080 {
-			return p.InternalPort
+		pEnv := getPeerEnv(p)
+		effPort := models.ResolveEffectivePort(p.Name, p.Image, p.InternalPort, pEnv)
+		if effPort > 0 && effPort != 8080 {
+			return effPort
 		}
-		return defaultPort
+		if defaultPort > 0 {
+			return defaultPort
+		}
+		return effPort
 	}
 
 	for k, v := range runtimeEnvMap {

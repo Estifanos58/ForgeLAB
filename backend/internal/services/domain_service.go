@@ -142,8 +142,9 @@ func (s *DomainService) resolveTargetPort(ctx context.Context, project *models.P
 			if svc.HostPort != nil && *svc.HostPort > 0 {
 				return *svc.HostPort, &svc.ID, nil
 			}
-			if svc.InternalPort > 0 {
-				return svc.InternalPort, &svc.ID, nil
+			effPort := models.ResolveEffectiveInternalPort(svc)
+			if effPort > 0 {
+				return effPort, &svc.ID, nil
 			}
 		}
 		return 8080, serviceID, nil
@@ -171,8 +172,9 @@ func (s *DomainService) resolveTargetPort(ctx context.Context, project *models.P
 				if chosen.HostPort != nil && *chosen.HostPort > 0 {
 					return *chosen.HostPort, &chosen.ID, nil
 				}
-				if chosen.InternalPort > 0 {
-					return chosen.InternalPort, &chosen.ID, nil
+				effPort := models.ResolveEffectiveInternalPort(chosen)
+				if effPort > 0 {
+					return effPort, &chosen.ID, nil
 				}
 			}
 		}
@@ -540,11 +542,7 @@ func (s *DomainService) SyncAllVerifiedRoutes(ctx context.Context) error {
 			// In containerized Docker environment, route Caddy directly to the container alias on forgelab-ingress-net
 			// using internal container port, eliminating loopback host port resolution mismatch.
 			targetHost = fmt.Sprintf("forgelab-app-%s-%s", d.ProjectID.String()[:8], svc.Name)
-			if svc.InternalPort > 0 {
-				port = svc.InternalPort
-			} else {
-				port = 8080
-			}
+			port = models.ResolveEffectiveInternalPort(svc)
 		} else {
 			if d.ServiceID != nil {
 				if s.trafficRouter != nil {

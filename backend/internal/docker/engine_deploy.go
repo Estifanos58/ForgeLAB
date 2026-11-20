@@ -198,13 +198,8 @@ func (e *Engine) ExecuteDeployment(ctx context.Context, deploymentID uuid.UUID) 
 		}
 	}
 
-	commonProjectNet := fmt.Sprintf("forgelab-net-%s", project.ID.String())
-	if err := e.EnsureNetworkWithOptions(execCtx, commonProjectNet, NetworkEnsureOptions{
-		Driver: "bridge",
-		Labels: map[string]string{
-			"forgelab.project_id": project.ID.String(),
-		},
-	}); err != nil {
+	commonProjectNet, commonOpts := ResolveDockerNetworkName(project.ID, "default", netConfigMap)
+	if err := e.EnsureNetworkWithOptions(execCtx, commonProjectNet, commonOpts); err != nil {
 		reason := fmt.Sprintf("Failed to initialize project network mesh '%s': %v", commonProjectNet, err)
 		updateReleaseStatus(models.DeployStatusFailed, &reason)
 		emitLog(models.LogPhaseBuild, models.LogStreamStderr, reason)
@@ -219,32 +214,7 @@ func (e *Engine) ExecuteDeployment(ctx context.Context, deploymentID uuid.UUID) 
 			sNets = svc.Networks
 		}
 		for _, net := range sNets {
-			nc, isDeclared := netConfigMap[net]
-			var dockerNetName string
-			opts := NetworkEnsureOptions{
-				Driver:   "bridge",
-				Internal: false,
-				External: false,
-				Labels: map[string]string{
-					"forgelab.project_id": project.ID.String(),
-					"forgelab.network":    net,
-				},
-			}
-			if isDeclared {
-				if nc.Driver != "" {
-					opts.Driver = nc.Driver
-				}
-				opts.Internal = nc.Internal
-				opts.External = nc.External
-				if nc.External {
-					dockerNetName = net
-				} else {
-					dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", project.ID.String()[:8], net)
-				}
-			} else {
-				dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", project.ID.String()[:8], net)
-			}
-
+			dockerNetName, opts := ResolveDockerNetworkName(project.ID, net, netConfigMap)
 			if err := e.EnsureNetworkWithOptions(execCtx, dockerNetName, opts); err != nil {
 				reason := fmt.Sprintf("Failed to initialize service network '%s': %v", dockerNetName, err)
 				updateReleaseStatus(models.DeployStatusFailed, &reason)

@@ -380,3 +380,240 @@ func TestInternalService_NeverPublicExposedByDefault(t *testing.T) {
 		})
 	}
 }
+
+// TestConnectionResolver_PortOverride verifies that when a peer service defines PORT in its environment,
+// dependent services receive connection URLs targeting the overridden PORT rather than default 8080.
+func TestConnectionResolver_PortOverride(t *testing.T) {
+	engine := &Engine{}
+	project := &models.Project{ID: uuid.New()}
+	redactor := logging.NewLogRedactor()
+
+	backendID := uuid.New()
+	backendSvc := &models.Service{
+		ID:           backendID,
+		Name:         "api",
+		Role:         models.RoleBackend,
+		InternalPort: 8080, // Default in DB
+	}
+	frontendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "web",
+		Role:         models.RoleFrontend,
+		InternalPort: 3000,
+	}
+
+	allServices := []*models.Service{backendSvc, frontendSvc}
+
+	// Mock SecretService returning PORT=4000 for backend service
+	secretMock := &mockSecretServiceWithEnvMap{
+		envMaps: map[uuid.UUID]map[string]string{
+			backendID: {
+				"PORT": "4000",
+			},
+		},
+	}
+	engine.SetSecretLookup(secretMock)
+
+	env := engine.resolveInterServiceConnectionEnv(context.Background(), project, frontendSvc, allServices, map[string]string{}, redactor, false, false)
+
+	envMap := make(map[string]string)
+	for _, e := range env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			envMap[parts[0]] = parts[1]
+		}
+	}
+
+	assert.Equal(t, "4000", envMap["API_PORT"], "API_PORT should resolve to PORT=4000 override")
+	assert.Equal(t, "http://api:4000", envMap["API_INTERNAL_URL"], "API_INTERNAL_URL should connect to port 4000, not default 8080")
+	assert.Equal(t, "http://api:4000", envMap["BACKEND_INTERNAL_URL"], "BACKEND_INTERNAL_URL should connect to port 4000, not default 8080")
+	assert.Equal(t, "http://api:4000", envMap["BACKEND_URL"])
+
+	// Test non-frontend consumer (e.g. worker) where API_URL also resolves to container URL
+	workerSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "worker",
+		Role:         models.RoleWorker,
+		InternalPort: 8080,
+	}
+	workerEnv := engine.resolveInterServiceConnectionEnv(context.Background(), project, workerSvc, allServices, map[string]string{}, redactor, false, false)
+	workerEnvMap := make(map[string]string)
+	for _, e := range workerEnv {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			workerEnvMap[parts[0]] = parts[1]
+		}
+	}
+	assert.Equal(t, "http://api:4000", workerEnvMap["API_URL"])
+}
+
+// TestConnectionResolver_MultiBackendUnambiguous verifies that when multiple backend services exist,
+// ambiguous generic BACKEND_URL and BACKEND_INTERNAL_URL are not populated, while explicit
+// service-specific URLs are provided.
+func TestConnectionResolver_MultiBackendUnambiguous(t *testing.T) {
+	engine := &Engine{}
+	project := &models.Project{ID: uuid.New()}
+	redactor := logging.NewLogRedactor()
+
+	apiSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "api",
+		Role:         models.RoleBackend,
+		InternalPort: 8080,
+	}
+	authSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "auth",
+		Role:         models.RoleBackend,
+		InternalPort: 9000,
+	}
+	frontendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "web",
+		Role:         models.RoleFrontend,
+		InternalPort: 3000,
+	}
+
+	allServices := []*models.Service{apiSvc, authSvc, frontendSvc}
+	env := engine.resolveInterServiceConnectionEnv(context.Background(), project, frontendSvc, allServices, map[string]string{}, redactor, false, false)
+
+	envMap := make(map[string]string)
+	for _, e := range env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			envMap[parts[0]] = parts[1]
+		}
+	}
+
+	// Service-specific URLs MUST be present
+	assert.Equal(t, "http://api:8080", envMap["API_URL"])
+	assert.Equal(t, "http://api:8080", envMap["API_INTERNAL_URL"])
+	assert.Equal(t, "http://auth:9000", envMap["AUTH_URL"])
+	assert.Equal(t, "http://auth:9000", envMap["AUTH_INTERNAL_URL"])
+
+	// Generic BACKEND_URL and BACKEND_INTERNAL_URL MUST NOT be present to prevent ambiguous selection
+	_, hasBackendURL := envMap["BACKEND_URL"]
+	_, hasBackendInternalURL := envMap["BACKEND_INTERNAL_URL"]
+	assert.False(t, hasBackendURL, "Ambiguous BACKEND_URL must not be set when multiple backends exist")
+	assert.False(t, hasBackendInternalURL, "Ambiguous BACKEND_INTERNAL_URL must not be set when multiple backends exist")
+}
+
+// TestConnectionResolver_NetworkIsolation_NoMisleadingURLs verifies that connection variables
+// are NOT generated for peer services on isolated networks that do not share an effective network.
+func TestConnectionResolver_NetworkIsolation_NoMisleadingURLs(t *testing.T) {
+	engine := &Engine{}
+	projID := uuid.New()
+	project := &models.Project{
+		ID: projID,
+		DeploymentPlan: []byte(`{
+			"network_configs": [
+				{"name": "frontend-net"},
+				{"name": "backend-net"}
+			]
+		}`),
+	}
+	redactor := logging.NewLogRedactor()
+
+	dbSvc := &models.Service{
+		ID:             uuid.New(),
+		Name:           "db",
+		Classification: models.ClassificationInfrastructure,
+		InternalPort:   5432,
+		Image:          "postgres:16-alpine",
+		Networks:       []string{"backend-net"},
+	}
+	frontendSvc := &models.Service{
+		ID:           uuid.New(),
+		Name:         "frontend",
+		Role:         models.RoleFrontend,
+		InternalPort: 3000,
+		Networks:     []string{"frontend-net"}, // Isolated from db!
+	}
+
+	allServices := []*models.Service{dbSvc, frontendSvc}
+	env := engine.resolveInterServiceConnectionEnv(context.Background(), project, frontendSvc, allServices, map[string]string{}, redactor, false, false)
+
+	envMap := make(map[string]string)
+	for _, e := range env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			envMap[parts[0]] = parts[1]
+		}
+	}
+
+	// DATABASE_URL and DB_URL must NOT be generated for frontend because it does not share a network with db!
+	_, hasDBURL := envMap["DATABASE_URL"]
+	_, hasDBHost := envMap["DB_HOST"]
+	assert.False(t, hasDBURL, "DATABASE_URL must not be generated for isolated unreachable database")
+	assert.False(t, hasDBHost, "DB_HOST must not be generated for isolated unreachable database")
+}
+
+// TestPreflight_RejectsInvalidDependsOnAcrossIsolatedNetworks verifies that preflight validation
+// fails closed with actionable diagnostics when depends_on targets a service on an isolated network.
+func TestPreflight_RejectsInvalidDependsOnAcrossIsolatedNetworks(t *testing.T) {
+	projID := uuid.New()
+	project := &models.Project{
+		ID: projID,
+		DeploymentPlan: []byte(`{
+			"network_configs": [
+				{"name": "frontend-net"},
+				{"name": "backend-net"}
+			]
+		}`),
+	}
+
+	depWeb := &models.ServiceDeployment{
+		ID:          uuid.New(),
+		ServiceName: "web",
+		DependsOn:   []string{"db"},
+		Networks:    []string{"frontend-net"},
+		BuildStrategy: models.BuildStrategyDockerfile,
+		DockerfilePath: "Dockerfile",
+	}
+	depDB := &models.ServiceDeployment{
+		ID:          uuid.New(),
+		ServiceName: "db",
+		Networks:    []string{"backend-net"},
+		BuildStrategy: models.BuildStrategyImage,
+		Image: "postgres:16-alpine",
+		Classification: models.ClassificationInfrastructure,
+	}
+
+	opts := PreflightOptions{
+		Project:     project,
+		Deployments: []*models.ServiceDeployment{depWeb, depDB},
+		ServicesMap: map[string]*models.Service{
+			"web": {Name: "web", Networks: []string{"frontend-net"}},
+			"db":  {Name: "db", Networks: []string{"backend-net"}},
+		},
+		IsServiceDeployment: false,
+	}
+
+	err := ValidateDeploymentPreflight(context.Background(), opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid dependency relationship")
+	assert.Contains(t, err.Error(), "do not share an effective Docker network")
+}
+
+type mockSecretServiceWithEnvMap struct {
+	envMaps map[uuid.UUID]map[string]string
+}
+
+func (m *mockSecretServiceWithEnvMap) GetDecryptedEnvMap(ctx context.Context, projectID uuid.UUID, serviceID *uuid.UUID, scope models.EnvScope) (map[string]string, []string, error) {
+	if serviceID != nil {
+		if env, ok := m.envMaps[*serviceID]; ok {
+			return env, nil, nil
+		}
+	}
+	return make(map[string]string), nil, nil
+}
+func (m *mockSecretServiceWithEnvMap) EncryptEnvMap(ctx context.Context, projectID uuid.UUID, envMap map[string]string) ([]byte, error) {
+	return nil, nil
+}
+func (m *mockSecretServiceWithEnvMap) DecryptEnvMap(ctx context.Context, encrypted []byte) (map[string]string, error) {
+	return nil, nil
+}
+func (m *mockSecretServiceWithEnvMap) DecryptProjectEnvMap(ctx context.Context, projectID uuid.UUID) (map[string]string, error) {
+	return nil, nil
+}
+

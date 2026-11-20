@@ -334,9 +334,9 @@ func (s *ShareService) CreateShare(ctx context.Context, projectID, userID uuid.U
 			ServiceName: primarySvc.Name,
 		})
 
-		// If backend service exists distinct from frontend, route "/api" to backend
+		// If a publicly exposed backend service exists distinct from frontend, route "/api" directly to backend
 		for _, svc := range services {
-			if svc.ID != primarySvc.ID && (svc.Role == models.RoleBackend || strings.Contains(strings.ToLower(svc.Name), "backend") || strings.Contains(strings.ToLower(svc.Name), "api")) {
+			if svc.ID != primarySvc.ID && svc.PublicExposed && (svc.Role == models.RoleBackend || strings.Contains(strings.ToLower(svc.Name), "backend") || strings.Contains(strings.ToLower(svc.Name), "api")) {
 				finalizedMappings = append([]models.RouteMapping{
 					{
 						PathPrefix:  "/api",

@@ -473,6 +473,150 @@ type ServiceDeployment struct {
 	CreatedAt           time.Time           `json:"created_at"`
 }
 
+// ResolveEffectivePort calculates the authoritative internal container port for a service.
+// Precedence:
+// 1. Infrastructure services (Postgres, Redis, MySQL, Mongo, RabbitMQ, Elasticsearch):
+//    - Database-specific port in environment (e.g. PGPORT, MONGO_PORT, REDIS_PORT, MYSQL_TCP_PORT).
+//    - Explicit declared port if > 0 and not the generic 8080 fallback default.
+//    - Standard infrastructure default port (Postgres: 5432, Redis: 6379, MySQL: 3306, Mongo: 27017, RabbitMQ: 5672, Elasticsearch: 9200).
+//    (Invariant: Generic application PORT, such as PORT=8080 or PORT=3000 in shared .env, must NEVER override database ports!)
+// 2. Web server / Ingress services (Nginx, Caddy):
+//    - Explicit declared port if > 0 and not 8080.
+//    - Explicit PORT in environment if > 0 and not 8080.
+//    - Standard HTTP port 80.
+// 3. Application & Worker services (Node.js, Go, Python, Spring Boot, etc.):
+//    - Explicit valid PORT in any of the provided environment maps (1-65535).
+//    - Explicit declared InternalPort if > 0.
+//    - Default fallback: 8080.
+func ResolveEffectivePort(name, image string, declaredPort int, envMaps ...map[string]string) int {
+	lookupEnv := func(keys ...string) (int, bool) {
+		for _, envMap := range envMaps {
+			if envMap == nil {
+				continue
+			}
+			for _, k := range keys {
+				if pStr, ok := envMap[k]; ok {
+					pStr = strings.TrimSpace(pStr)
+					if pVal, err := strconv.Atoi(pStr); err == nil && pVal > 0 && pVal <= 65535 {
+						return pVal, true
+					}
+				}
+			}
+		}
+		return 0, false
+	}
+
+	nameLower := strings.ToLower(name)
+	imageLower := strings.ToLower(image)
+
+	// Check if known infrastructure service
+	isPostgres := strings.Contains(nameLower, "postgres") || strings.Contains(imageLower, "postgres")
+	isRedis := strings.Contains(nameLower, "redis") || strings.Contains(imageLower, "redis") ||
+		strings.Contains(nameLower, "valkey") || strings.Contains(imageLower, "valkey")
+	isMySQL := strings.Contains(nameLower, "mysql") || strings.Contains(nameLower, "mariadb") ||
+		strings.Contains(imageLower, "mysql") || strings.Contains(imageLower, "mariadb")
+	isMongo := strings.Contains(nameLower, "mongo") || strings.Contains(imageLower, "mongo")
+	isRabbitMQ := strings.Contains(nameLower, "rabbitmq") || strings.Contains(imageLower, "rabbitmq")
+	isElasticsearch := strings.Contains(nameLower, "elasticsearch") || strings.Contains(imageLower, "elasticsearch")
+	isNginxOrCaddy := strings.Contains(nameLower, "nginx") || strings.Contains(imageLower, "nginx") ||
+		strings.Contains(nameLower, "caddy") || strings.Contains(imageLower, "caddy")
+
+	if isPostgres || isRedis || isMySQL || isMongo || isRabbitMQ || isElasticsearch {
+		switch {
+		case isPostgres:
+			if p, ok := lookupEnv("PGPORT", "POSTGRES_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 5432
+		case isRedis:
+			if p, ok := lookupEnv("REDIS_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 6379
+		case isMySQL:
+			if p, ok := lookupEnv("MYSQL_TCP_PORT", "MYSQL_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 3306
+		case isMongo:
+			if p, ok := lookupEnv("MONGO_PORT", "MONGODB_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 27017
+		case isRabbitMQ:
+			if p, ok := lookupEnv("RABBITMQ_NODE_PORT", "RABBITMQ_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 5672
+		case isElasticsearch:
+			if p, ok := lookupEnv("ELASTICSEARCH_PORT"); ok {
+				return p
+			}
+			if declaredPort > 0 && declaredPort != 8080 {
+				return declaredPort
+			}
+			return 9200
+		}
+	}
+
+	if isNginxOrCaddy || declaredPort == 80 {
+		if p, ok := lookupEnv("PORT"); ok && p != 8080 {
+			return p
+		}
+		if declaredPort > 0 && declaredPort != 8080 {
+			return declaredPort
+		}
+		return 80
+	}
+
+	// Application & Worker services:
+	// 1. If service declared a custom non-default port (e.g. 80, 3000), preserve it unless
+	// an explicit non-8080 custom PORT override was provided. Generic PORT=8080 from shared
+	// monorepo root .env must NOT corrupt custom declared ports.
+	if declaredPort > 0 && declaredPort != 8080 {
+		if p, ok := lookupEnv("PORT"); ok && p != 8080 {
+			return p
+		}
+		return declaredPort
+	}
+
+	// 2. Explicit valid PORT in environment (e.g. PORT=4000) overrides default 8080.
+	if p, ok := lookupEnv("PORT"); ok {
+		return p
+	}
+
+	// 3. Declared InternalPort if > 0.
+	if declaredPort > 0 {
+		return declaredPort
+	}
+
+	// 4. Final default fallback for application services: 8080.
+	return 8080
+}
+
+// ResolveEffectiveInternalPort computes the authoritative internal container port for a Service.
+func ResolveEffectiveInternalPort(s *Service, envMaps ...map[string]string) int {
+	if s == nil {
+		return ResolveEffectivePort("", "", 0, envMaps...)
+	}
+	return ResolveEffectivePort(s.Name, s.Image, s.InternalPort, envMaps...)
+}
+
 // Source provider constants
 const (
 	SourceTypeLocal          = "local"           // legacy alias

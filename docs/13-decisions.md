@@ -37,6 +37,8 @@
 | **DEC-015** | Authoritative DeploymentPlan, Secret-Safe Discovery, and Complete Compose Semantics | **ACTIVE** | 2026-10-05 |
 | **DEC-016** | Secure Public Project Sharing via Authenticated Outbound Yamux Tunnel & Public Gateway | **ACTIVE** | 2026-10-20 |
 | **DEC-017** | Stabilization, Automated Operations, Caddy HTTPS Ingress & Windows Path Hardening | **ACTIVE** | 2026-11-12 |
+| **DEC-018** | Unified Ingress Data Plane, Same-Origin /api Communication, and Multi-Service Networking Hardening | **ACTIVE** | 2026-11-20 |
+| **DEC-019** | Authoritative Service Ports, Compose Network Normalization, Inter-Service Connectivity Validation, and Ingress Reliability | **ACTIVE** | 2026-11-20 |
 
 ---
 
@@ -344,5 +346,47 @@
        - Missing dependency services and unshared network isolation between dependent services.
 - **Current Implementation:** `docker-compose.yml`, `infra/caddy/Caddyfile`, `backend/internal/docker/{engine_connection,engine_service_deploy,engine_networks,engine_port,engine_topology}.go`, `backend/internal/proxy/{reverse_proxy,traffic_router}.go`, `backend/internal/tunnel/{response_normalizer,local_router,share_router,upstream_resolver}.go`, `backend/internal/services/{domain_service,secret_service}.go`, `backend/internal/handlers/env_handler.go`, `frontend/src/features/deployments/env-manager.tsx`.
 - **Rule for Future Agents:** Never configure browser-facing API URLs to default to localhost:HostPort. Never attach the privileged backend container to tenant networks or `forgelab-ingress-net`. Always preserve Docker internal DNS for container-to-container communication.
+
+---
+
+## DEC-019: Authoritative Service Ports, Compose Network Normalization, Inter-Service Connectivity Validation, and Ingress Reliability
+
+- **Date:** 2026-11-20
+- **Status:** **ACTIVE**
+- **Decision:** Implemented comprehensive multi-service networking correctness, authoritative port resolution, dependency validation, and blue-green candidate staging isolation:
+  1. **One Authoritative Internal Port Resolver (`ResolveEffectivePort` / `ResolveEffectiveInternalPort`):**
+     - Single authoritative port resolver implemented in `models.ResolveEffectivePort` and `models.ResolveEffectiveInternalPort` and used uniformly across container creation, container startup, the runtime `PORT` variable, generated peer connection URLs (`DATABASE_URL`, `REDIS_URL`, `BACKEND_URL`, `<SERVICE>_PORT`), health-check probes, project topology diagnostics, upstream resolution, and Caddy ingress routing.
+     - Deterministic precedence:
+       - For infrastructure services (Postgres, Redis, MySQL, Mongo, RabbitMQ, Elasticsearch): database-specific env port (`PGPORT`, `MONGO_PORT`, `REDIS_PORT`, `MYSQL_TCP_PORT`, etc.) > declared non-8080 port > standard infrastructure default ports (5432 for Postgres, 6379 for Redis, 3306 for MySQL, 27017 for MongoDB, 5672 for RabbitMQ, 9200 for Elasticsearch). Generic application `PORT` (such as `PORT=8080` or `PORT=3000` from a monorepo root `.env`) is strictly isolated and never corrupts database ports.
+       - For web/ingress services (Nginx, Caddy, or services declaring port 80): non-8080 `PORT` in env > declared non-8080 port > standard port 80.
+       - For application and worker services: if service declared a custom non-default port (e.g. 80, 3000), preserve it unless an explicit non-8080 custom `PORT` override was specified. Generic `PORT=8080` in shared monorepo root `.env` strictly does not override declared non-8080 ports. Otherwise, explicit `PORT` > declared internal port > default 8080.
+     - Resolves the bug where `PORT` overridden to e.g. 4000 resulted in peer services still attempting to connect to default 8080, while preventing root `.env` `PORT=8080` variables from corrupting peer database ports or overriding frontend web server ports (e.g. Nginx on port 80).
+     - In containerized ForgeLAB deployments (`docker-compose.yml`), `backend` is connected to both `default` and `ingress` (`forgelab-ingress-net`) networks so that the public share tunnel router can forward visitor traffic directly to exposed tenant services on the ingress network while keeping tenant private networks strictly isolated.
+     - In `share_service.go`, auto-generated `/api` routes are dispatched directly to backend services only if `svc.PublicExposed` is true; otherwise, all traffic routes through the public primary frontend proxy which handles internal API proxying.
+  2. **Compose Network Correctness & Default Normalization:**
+     - Implicit (empty) network declarations and explicitly declared `"default"` networks are normalized via `ResolveDockerNetworkName` to map to the identical Docker network (`forgelab-net-<projectID>`), eliminating the disconnect where services in the same Compose project could not resolve each other.
+     - Custom networks, explicit Docker network names (`name:` / `DockerName`), service network aliases, driver configurations, and `external: true` attachments are strictly preserved and validated against existing Docker networks using `EnsureNetworkWithOptions` (verifying driver and internal isolation compatibility).
+     - Strict network isolation is preserved: services are never attached to a common network just to force connectivity.
+  3. **Inter-Service Connectivity & Preflight Dependency Validation:**
+     - Preflight validation (`ValidateDeploymentPreflight`) checks all `depends_on` relationships against `DoServicesShareNetwork`, failing closed with actionable diagnostics if dependent services do not share an effective Docker network.
+     - Connection variable generation (`resolveInterServiceConnectionEnv`) strictly verifies effective network sharing before emitting peer variables (`DATABASE_URL`, `REDIS_URL`, `BACKEND_URL`, etc.), preventing misleading connection strings for isolated services.
+     - Ambiguity prevention: generic backend variables (`BACKEND_URL`, `BACKEND_INTERNAL_URL`, `API_URL`) are emitted only when exactly one reachable backend service exists. Unambiguous service-specific variables (`<SERVICE>_URL`, `<SERVICE>_INTERNAL_URL`, `<SERVICE>_HOST`, `<SERVICE>_PORT`) are always provided for all reachable services.
+  4. **Ingress Reliability & Blue-Green Candidate Isolation:**
+     - Required ingress network creation and attachment failures are treated as fatal deployment errors triggering container cleanup and stateful rollback.
+     - During deployment and health-checking, candidate containers are attached to `forgelab-ingress-net` with a staging candidate alias (`forgelab-app-candidate-<deployID>`).
+     - Public routing aliases (`forgelab-app-<serviceID>` and `forgelab-app-<projectPrefix>-<serviceName>`) are attached only after all health checks succeed during promotion. Caddy never routes public traffic to unverified candidate containers.
+     - In blue-green rollbacks, failed containers are stopped and pruned before public traffic ever reaches them. Privileged control plane containers (`backend`, `postgres`, `redis`) remain strictly isolated on the control plane network.
+  5. **Real Docker-Backed Integration Test Suite:**
+     - Added comprehensive integration tests (`backend/internal/docker/multiservice_docker_integration_test.go`) executing real Docker commands against the Docker Engine daemon covering:
+       - Bidirectional DNS resolution and TCP reachability between implicit and explicit default networks.
+       - Custom network isolation enforcement and preflight rejection of cross-network dependencies.
+       - Custom alias resolution and explicit Docker network name mapping.
+       - External network inspection and non-mutating attachment.
+       - Runtime `PORT` override listening and peer connectivity verification.
+       - Real PostgreSQL container startup, `DATABASE_URL` generation, and SQL query execution over Docker internal DNS.
+       - Blue-green candidate staging alias isolation and promotion cutover.
+- **Current Implementation:** `backend/internal/models/models.go`, `backend/internal/discovery/{compose,types}.go`, `backend/internal/docker/{engine_networks,engine_deploy,engine_service_deploy,engine_connection,preflight,engine_topology,multiservice_docker_integration_test}.go`, `backend/internal/services/{domain_service,service_service}.go`, `backend/internal/tunnel/upstream_resolver.go`.
+- **Rule for Future Agents:** Always use `models.ResolveEffectivePort` / `models.ResolveEffectiveInternalPort` for any port resolution. Never normalize Compose networks by attaching every service to a common network. Never connect unverified candidate containers to public ingress aliases before health checks pass.
+
 
 

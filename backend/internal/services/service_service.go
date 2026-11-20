@@ -733,6 +733,15 @@ func (s *ServiceService) PromoteServiceDeployment(
 	return nil
 }
 
+// UpdateServiceInternalPort updates the effective internal port for a service in the database.
+func (s *ServiceService) UpdateServiceInternalPort(ctx context.Context, serviceID uuid.UUID, internalPort int) error {
+	if s.db == nil || internalPort <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(ctx, `UPDATE services SET internal_port = $2, updated_at = NOW() WHERE id = $1`, serviceID, internalPort)
+	return err
+}
+
 // CalculateProjectStatus derives overall project state from individual service coarse statuses.
 // Valid coarse service statuses: ServiceStatusInactive, ServiceStatusDeploying, ServiceStatusRunning, ServiceStatusDegraded, ServiceStatusStopped, ServiceStatusFailed.
 func CalculateProjectStatus(services []*models.Service) string {

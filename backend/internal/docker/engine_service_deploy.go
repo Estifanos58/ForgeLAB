@@ -882,10 +882,7 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 
 			var virtualFiles map[string][]byte
 			if isAuto {
-				intPort := service.InternalPort
-				if intPort <= 0 {
-					intPort = 8080
-				}
+				intPort := models.ResolveEffectivePort(service.Name, service.Image, service.InternalPort, runtimeEnvMap)
 				pkgManager := service.PackageManager
 				if pkgManager == "" && svcContextDir != "" {
 					if _, err := os.Stat(filepath.Join(svcContextDir, "pnpm-lock.yaml")); err == nil {
@@ -1087,15 +1084,9 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	emitStatus(models.DeployStatusStarting, nil, nil)
 	emitLog(models.LogPhaseStartup, models.LogStreamSystem, fmt.Sprintf("Creating container for service '%s' using image '%s'...", service.Name, runImage))
 
-	intPort := service.InternalPort
-	if pStr, hasPortEnv := runtimeEnvMap["PORT"]; hasPortEnv && (intPort <= 0 || intPort == 8080) {
-		if pVal, err := strconv.Atoi(strings.TrimSpace(pStr)); err == nil && pVal > 0 && pVal <= 65535 {
-			intPort = pVal
-		}
-	}
-	if intPort <= 0 {
-		intPort = 8080
-	}
+	intPort := models.ResolveEffectivePort(service.Name, service.Image, service.InternalPort, runtimeEnvMap)
+	service.InternalPort = intPort
+	serviceDeploy.InternalPort = intPort
 
 	var hostPort *int
 	var portBindings dockernetwork.PortMap
@@ -1305,32 +1296,7 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 
 	if len(serviceNetworks) > 0 {
 		for i, net := range serviceNetworks {
-			nc, isDeclared := netConfigMap[net]
-			var dockerNetName string
-			opts := NetworkEnsureOptions{
-				Driver:   "bridge",
-				Internal: false,
-				External: false,
-				Labels: map[string]string{
-					"forgelab.project_id": project.ID.String(),
-					"forgelab.network":    net,
-				},
-			}
-			if isDeclared {
-				if nc.Driver != "" {
-					opts.Driver = nc.Driver
-				}
-				opts.Internal = nc.Internal
-				opts.External = nc.External
-				if nc.External {
-					dockerNetName = net
-				} else {
-					dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", project.ID.String()[:8], net)
-				}
-			} else {
-				dockerNetName = fmt.Sprintf("forgelab-net-%s-%s", project.ID.String()[:8], net)
-			}
-
+			dockerNetName, opts := ResolveDockerNetworkName(project.ID, net, netConfigMap)
 			if err := e.EnsureNetworkWithOptions(execCtx, dockerNetName, opts); err != nil {
 				reason := fmt.Sprintf("Failed to initialize service network '%s': %v", dockerNetName, err)
 				emitLog(models.LogPhaseStartup, models.LogStreamStderr, reason)
@@ -1346,20 +1312,16 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 			}
 		}
 	} else {
-		// When no explicit service network definitions exist, use the isolated project network
-		commonProjectNet := fmt.Sprintf("forgelab-net-%s", project.ID.String())
-		if err := e.EnsureNetworkWithOptions(execCtx, commonProjectNet, NetworkEnsureOptions{
-			Driver: "bridge",
-			Labels: map[string]string{
-				"forgelab.project_id": project.ID.String(),
-			},
-		}); err != nil {
-			reason := fmt.Sprintf("Failed to initialize common project network '%s': %v", commonProjectNet, err)
+		// When no explicit service network definitions exist, use the normalized default project network
+		defaultDockerNet, opts := ResolveDockerNetworkName(project.ID, "default", netConfigMap)
+		if err := e.EnsureNetworkWithOptions(execCtx, defaultDockerNet, opts); err != nil {
+			reason := fmt.Sprintf("Failed to initialize common project network '%s': %v", defaultDockerNet, err)
 			emitLog(models.LogPhaseStartup, models.LogStreamStderr, reason)
 			emitStatus(models.DeployStatusFailed, nil, &reason)
 			return errors.New(reason)
 		}
-		primaryNetworkName = commonProjectNet
+		primaryNetworkName = defaultDockerNet
+		primaryNetworkComposeKey = "default"
 	}
 
 	containerName := fmt.Sprintf("forgelab-app-%s-%s", serviceDeploy.ID.String()[:8], service.Name)
@@ -1778,19 +1740,44 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	}
 
 	// Connect public or custom-domain service to isolated ingress network
-	if shouldExposePort || (service.CustomDomain != nil && *service.CustomDomain != "") {
+	needsIngress := !isInternalService && (shouldExposePort || (service.CustomDomain != nil && *service.CustomDomain != ""))
+	if needsIngress {
 		if e.dockerClient != nil {
-			if err := e.EnsureIngressNetwork(execCtx); err == nil {
-				ingressAliases := []string{
-					fmt.Sprintf("forgelab-app-%s", service.ID.String()),
-					fmt.Sprintf("forgelab-app-%s-%s", project.ID.String()[:8], service.Name),
+			if err := e.EnsureIngressNetwork(execCtx); err != nil {
+				if hostPort != nil {
+					e.portManager.ReleasePort(*hostPort)
 				}
-				_, _ = e.dockerClient.NetworkConnect(execCtx, IngressNetworkName, client.NetworkConnectOptions{
-					Container: containerID,
-					EndpointConfig: &dockernetwork.EndpointSettings{
-						Aliases: ingressAliases,
-					},
-				})
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_, _ = e.dockerClient.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{})
+				_, _ = e.dockerClient.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+				cleanupCancel()
+				reason := fmt.Sprintf("Failed to ensure required ingress network '%s' for service '%s': %v", IngressNetworkName, service.Name, err)
+				reason = restorePreviousIfNeeded(reason, models.LogPhaseStartup)
+				emitLog(models.LogPhaseStartup, models.LogStreamStderr, reason)
+				emitStatus(models.DeployStatusFailed, nil, &reason)
+				return errors.New(reason)
+			}
+
+			// Pre-attach candidate container to ingress network with a dedicated staging alias so Caddy does not route to unverified replacement
+			candidateAlias := fmt.Sprintf("forgelab-app-candidate-%s", serviceDeploy.ID.String()[:8])
+			if _, netConnErr := e.dockerClient.NetworkConnect(execCtx, IngressNetworkName, client.NetworkConnectOptions{
+				Container: containerID,
+				EndpointConfig: &dockernetwork.EndpointSettings{
+					Aliases: []string{candidateAlias},
+				},
+			}); netConnErr != nil {
+				if hostPort != nil {
+					e.portManager.ReleasePort(*hostPort)
+				}
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_, _ = e.dockerClient.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{})
+				_, _ = e.dockerClient.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+				cleanupCancel()
+				reason := fmt.Sprintf("Failed to attach required ingress network '%s' to service '%s': %v", IngressNetworkName, service.Name, netConnErr)
+				reason = restorePreviousIfNeeded(reason, models.LogPhaseStartup)
+				emitLog(models.LogPhaseStartup, models.LogStreamStderr, reason)
+				emitStatus(models.DeployStatusFailed, nil, &reason)
+				return errors.New(reason)
 			}
 		}
 	}
@@ -1935,6 +1922,38 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 	}
 
 	// 5. Safe Traffic Switch & Promote Service
+	// Now that health check passed, attach public ingress aliases to verified container
+	if needsIngress && e.dockerClient != nil {
+		// Disconnect candidate staging alias
+		_, _ = e.dockerClient.NetworkDisconnect(execCtx, IngressNetworkName, client.NetworkDisconnectOptions{
+			Container: containerID,
+			Force:     true,
+		})
+		ingressAliases := []string{
+			fmt.Sprintf("forgelab-app-%s", service.ID.String()),
+			fmt.Sprintf("forgelab-app-%s-%s", project.ID.String()[:8], service.Name),
+		}
+		if _, netConnErr := e.dockerClient.NetworkConnect(execCtx, IngressNetworkName, client.NetworkConnectOptions{
+			Container: containerID,
+			EndpointConfig: &dockernetwork.EndpointSettings{
+				Aliases: ingressAliases,
+			},
+		}); netConnErr != nil {
+			if hostPort != nil {
+				e.portManager.ReleasePort(*hostPort)
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_, _ = e.dockerClient.ContainerStop(cleanupCtx, containerID, client.ContainerStopOptions{})
+			_, _ = e.dockerClient.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true})
+			cleanupCancel()
+			reason := fmt.Sprintf("Failed to attach verified service '%s' to ingress network with public aliases: %v", service.Name, netConnErr)
+			reason = restorePreviousIfNeeded(reason, models.LogPhaseHealth)
+			emitLog(models.LogPhaseHealth, models.LogStreamStderr, reason)
+			emitStatus(models.DeployStatusFailed, nil, &reason)
+			return errors.New(reason)
+		}
+	}
+
 	var prevRoute proxy.UpstreamRoute
 	var hadPrevRoute bool
 	var switchedTraffic bool
@@ -1977,6 +1996,10 @@ func (e *Engine) ExecuteServiceDeployment(ctx context.Context, serviceDeployment
 		reason = restorePreviousIfNeeded(reason, models.LogPhaseHealth)
 		emitStatus(models.DeployStatusFailed, nil, &reason)
 		return fmt.Errorf("failed to promote service deployment: %w", err)
+	}
+
+	if e.serviceService != nil {
+		_ = e.serviceService.UpdateServiceInternalPort(execCtx, service.ID, intPort)
 	}
 
 	e.resetServiceHealthState(service.ID)

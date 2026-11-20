@@ -31,10 +31,7 @@ func (r *DockerUpstreamResolver) ResolveUpstream(ctx context.Context, service *m
 		return "", fmt.Errorf("service is nil")
 	}
 
-	intPort := service.InternalPort
-	if intPort <= 0 {
-		intPort = 8080
-	}
+	intPort := models.ResolveEffectiveInternalPort(service)
 
 	var candidates []string
 

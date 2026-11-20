@@ -383,20 +383,35 @@ ForgeLAB implements a unified 7-stage deployment pipeline:
 
 ForgeLAB provides Compose-style execution capabilities natively within its single control-plane architecture:
 
-1. **Per-Project Docker Network**:
-   - Isolated Docker bridge network (`forgelab-net-<projectID>`).
-   - Internal DNS resolution allows services to address each other directly by service name (e.g. `http://backend:8080`, `postgres:5432`).
-2. **Persistent Named Volumes**:
+1. **Per-Project Docker Network & Compose Normalization**:
+   - Normalized default Docker bridge network (`forgelab-net-<projectID>`).
+   - Implicit (unspecified) networks and explicitly declared `"default"` networks are normalized to map to the identical Docker network name, resolving the disconnect where implicit-network and explicit-default services were unable to communicate.
+   - Custom networks, explicit Docker network names (`name:` / `DockerName`), service aliases, and `external: true` attachments are strictly preserved and validated against existing Docker networks for driver and internal isolation compatibility.
+   - Strict tenant isolation: services are never attached to a common network just to force connectivity; services on isolated custom networks remain strictly segregated.
+2. **Authoritative Internal Port Resolution**:
+   - A single authoritative internal-port resolver (`models.ResolveEffectivePort` and `models.ResolveEffectiveInternalPort`) is used across container creation, container startup, the runtime `PORT` variable, generated peer connection URLs (`DATABASE_URL`, `REDIS_URL`, `BACKEND_URL`), health-check probes, project topology diagnostics, upstream resolution, and Caddy ingress.
+   - Precedence: explicit `PORT` in service environment or encrypted secrets > declared non-8080 port > infrastructure standard ports (5432 for Postgres, 6379 for Redis, 3306 for MySQL, 27017 for Mongo, 5672 for AMQP, 9200 for Elasticsearch, 80 for Web) > declared port > default 8080.
+   - Peer services connecting to a service with a runtime `PORT` override connect to that exact overridden port over Docker internal DNS.
+3. **Inter-Service Connectivity & Dependency Preflight Validation**:
+   - Preflight validation (`ValidateDeploymentPreflight`) checks all `depends_on` relationships against `DoServicesShareNetwork`, failing closed with actionable diagnostics if dependent services do not share an effective Docker network.
+   - Connection variable generation (`resolveInterServiceConnectionEnv`) verifies effective network sharing before emitting peer variables (`DATABASE_URL`, `REDIS_URL`, `BACKEND_URL`, etc.), preventing misleading connection strings for isolated services.
+   - Ambiguity prevention: generic backend variables (`BACKEND_URL`, `BACKEND_INTERNAL_URL`, `API_URL`) are emitted only when exactly one reachable backend service exists. Unambiguous per-service variables (`<SERVICE>_URL`, `<SERVICE>_INTERNAL_URL`, `<SERVICE>_HOST`, `<SERVICE>_PORT`) are always generated for all reachable services.
+4. **Ingress Reliability & Blue-Green Staging Isolation**:
+   - Required ingress network creation and attachment failures are treated as fatal deployment errors triggering container cleanup and stateful rollback.
+   - During deployment and health-checking, candidate containers are attached to `forgelab-ingress-net` with a staging candidate alias (`forgelab-app-candidate-<deployID>`).
+   - Public routing aliases (`forgelab-app-<serviceID>` and `forgelab-app-<projectPrefix>-<serviceName>`) are attached only after all health checks succeed during promotion. Caddy never routes public traffic to unverified candidate containers.
+   - In blue-green rollbacks, failed containers are stopped and pruned before public traffic ever reaches them. Privileged control plane containers (`backend`, `postgres`, `redis`) remain strictly isolated on the control plane network.
+5. **Persistent Named Volumes**:
    - Managed Docker named volumes (`forgelab-vol-<projectID>-<volumeName>`) attached to containers with configurable mount points and read-only flags.
    - Preserves state across container restarts and redeployments.
-3. **DAG Dependency Ordering**:
+6. **DAG Dependency Ordering**:
    - Services are partitioned into execution tiers (e.g. Tier 1: `db`, `redis` → Tier 2: `backend`, `worker` → Tier 3: `frontend`).
    - Tiers execute sequentially; within each tier, services execute concurrently subject to semaphore limits.
    - If a dependency fails healthcheck gating, downstream dependent services are halted and marked failed.
-4. **Endpoint Classification**:
+7. **Endpoint Classification**:
    - **Public Endpoints**: Frontend and designated public services bind host ports from the dynamic port pool (`10000–60000`).
    - **Internal Endpoints**: Infrastructure, worker, and internal backend services do not bind host ports, keeping internal databases and caches isolated from the host network.
-5. **Service Role Classification**:
+8. **Service Role Classification**:
    - `application`: Web user interfaces and API services.
    - `worker`: Background workers and task consumers.
    - `infrastructure`: Pre-built databases, caches, and message queues.
