@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { AlertCircle, RotateCcw, Home } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { isMarketingMode } from '@/lib/config/deployment-mode';
 
 export default function RootError({
   error,
@@ -12,6 +13,7 @@ export default function RootError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const marketingOnly = isMarketingMode();
   useEffect(() => {
     console.error('[ForgeLAB Root Error Boundary]', error);
   }, [error]);
@@ -43,14 +45,14 @@ export default function RootError({
             <span>Reload</span>
           </Button>
 
-          <Link href="/dashboard">
+          <Link href={marketingOnly ? '/' : '/dashboard'}>
             <Button
               size="sm"
               variant="primary"
               className="text-xs flex items-center gap-1.5"
             >
               <Home className="w-3.5 h-3.5" />
-              <span>Go to Dashboard</span>
+              <span>{marketingOnly ? 'Back to Website' : 'Go to Dashboard'}</span>
             </Button>
           </Link>
         </div>

@@ -1,4 +1,5 @@
 import { sessionManager } from '../auth/session-manager';
+import { isMarketingMode } from '../config/deployment-mode';
 import { LogQueryOptions } from './types';
 
 export class ApiClientError extends Error {
@@ -39,6 +40,13 @@ export interface UploadProgress {
 }
 
 export async function apiFetch<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
+  if (isMarketingMode()) {
+    throw new ApiClientError(
+      'Backend API requests are disabled in public marketing mode.',
+      503,
+      { marketing_mode_only: true }
+    );
+  }
   const url = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const { _retry, timeoutMs, signal: callerSignal, headers: rawHeaders, ...restOptions } = options;
 
@@ -179,6 +187,13 @@ export async function apiFetchBlob(
   endpoint: string,
   options: ApiFetchOptions = {}
 ): Promise<{ blob: Blob; filename: string }> {
+  if (isMarketingMode()) {
+    throw new ApiClientError(
+      'Backend API requests are disabled in public marketing mode.',
+      503,
+      { marketing_mode_only: true }
+    );
+  }
   const url = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
 
   const headers: Record<string, string> = {

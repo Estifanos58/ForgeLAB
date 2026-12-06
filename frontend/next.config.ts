@@ -2,6 +2,10 @@ import type { NextConfig } from 'next';
 
 const isHttps = process.env.COOKIE_SECURE === 'true' || process.env.ENABLE_HSTS === 'true';
 const isDev = process.env.NODE_ENV === 'development';
+const isMarketingOnly =
+  (process.env.NEXT_PUBLIC_APP_MODE || process.env.FORGELAB_FRONTEND_MODE || '')
+    .trim()
+    .toLowerCase() === 'marketing';
 
 function extractOrigin(rawUrl?: string): string | null {
   if (!rawUrl) return null;
@@ -33,6 +37,17 @@ function toWebSocketOrigin(origin: string): string | null {
 }
 
 function buildConnectSrc(): string {
+  if (isMarketingOnly) {
+    const marketingSources = new Set<string>(["'self'"]);
+    for (const candidate of [process.env.NEXT_PUBLIC_SITE_URL, process.env.NEXT_PUBLIC_APP_URL]) {
+      const origin = extractOrigin(candidate);
+      if (origin && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+        marketingSources.add(origin);
+      }
+    }
+    return Array.from(marketingSources).join(' ');
+  }
+
   const sources = new Set<string>([
     "'self'",
     // ForgeLAB Local Agent loopback endpoints (HTTP and WebSocket)

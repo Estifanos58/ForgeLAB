@@ -1,3 +1,5 @@
+import { isMarketingMode } from '@/lib/config/deployment-mode';
+
 /**
  * Resolves the WebSocket endpoint URL based on environment configuration, protocol, and hosting topology.
  *
@@ -7,6 +9,10 @@
  * 3. Unified reverse proxy / production deployment (standard port 80/443 or same origin): connects to same-origin `${wsProto}//${window.location.host}/api/ws`.
  */
 export function getWebSocketUrl(): string {
+  if (isMarketingMode()) {
+    return '';
+  }
+
   let resolvedUrl: string;
 
   if (process.env.NEXT_PUBLIC_WS_URL) {

@@ -1,3 +1,5 @@
+import { isMarketingMode } from '../config/deployment-mode';
+
 /**
  * ForgeLAB Centralized Session Manager
  *
@@ -40,6 +42,9 @@ export class SessionManager {
   private userActivityCleanup: (() => void) | null = null;
 
   constructor() {
+    if (isMarketingMode()) {
+      return;
+    }
     this.initBroadcastChannel();
     this.initStorageListener();
     this.initUserActivityListeners();
@@ -240,6 +245,9 @@ export class SessionManager {
    * rechecks the state and returns immediately without a redundant network call.
    */
   public async refreshSession(): Promise<void> {
+    if (isMarketingMode()) {
+      return;
+    }
     const now = Date.now();
     const stored = this.getStoredTimestamp();
     const mostRecent = Math.max(this.localLastRefreshTime, stored);
@@ -345,6 +353,9 @@ export class SessionManager {
    * Verifies credentials and proactively refreshes if expired before data streaming begins.
    */
   public async preflightUploadSession(): Promise<boolean> {
+    if (isMarketingMode()) {
+      return false;
+    }
     try {
       // Lightweight verification through /api/auth/me
       const res = await fetch('/api/auth/me', {
@@ -375,6 +386,9 @@ export class SessionManager {
    * and retrying once if 401 is encountered.
    */
   public async fetchTicketWithSession(ticketUrl?: string): Promise<string | null> {
+    if (isMarketingMode()) {
+      return null;
+    }
     const resolvedUrl =
       ticketUrl ||
       (process.env.NEXT_PUBLIC_BACKEND_PORT &&
@@ -417,6 +431,9 @@ export class SessionManager {
    * If the cooldown has not elapsed since the last update, returns immediately without network churn.
    */
   public async touchSession(): Promise<void> {
+    if (isMarketingMode()) {
+      return;
+    }
     const now = Date.now();
     const stored = this.getStoredTimestamp();
     const mostRecent = Math.max(this.localLastRefreshTime, this.lastSessionUpdateTime, stored);
@@ -512,6 +529,9 @@ export class SessionManager {
    * keeping the session updated even if the user does not touch the keyboard or mouse.
    */
   public recordActivity(source: 'user' | 'deployment_logs' | 'websocket' = 'user'): void {
+    if (isMarketingMode()) {
+      return;
+    }
     const now = Date.now();
     this.lastActivityTime = now;
 

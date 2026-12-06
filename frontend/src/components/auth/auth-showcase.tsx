@@ -123,10 +123,10 @@ export function AuthShowcase() {
         <a
           href="https://github.com/Estifanos58/ForgeLAB"
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-1 hover:text-white transition-colors"
         >
-          <span>Open Source</span>
+          <span>GitHub Repository</span>
           <ArrowUpRight className="w-3 h-3" />
         </a>
       </div>

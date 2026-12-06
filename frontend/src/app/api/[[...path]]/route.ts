@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { extractClientIp } from '@/lib/api/trusted-proxy';
+import { isMarketingMode } from '@/lib/config/deployment-mode';
+import { SITE_CONFIG } from '@/lib/config/site';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,6 +22,19 @@ function getTrustedProxies(): string[] {
 }
 
 async function handleProxy(request: NextRequest) {
+  if (isMarketingMode()) {
+    return NextResponse.json(
+      {
+        error: 'Backend API routes are disabled in public marketing mode.',
+        code: 'MARKETING_MODE_ONLY',
+        message:
+          'ForgeLAB is a self-hosted platform. Clone the repository and run it locally or on your own server to enable the control-plane API.',
+        repository: SITE_CONFIG.repositoryUrl,
+      },
+      { status: 503 }
+    );
+  }
+
   const backendBase = getBackendBaseUrl();
   const pathname = request.nextUrl.pathname;
   const search = request.nextUrl.search;

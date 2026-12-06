@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { isMarketingMode } from '@/lib/config/deployment-mode';
 
 /**
  * Next.js 16 Proxy convention for request interception at the network boundary.
  * Replaces the deprecated middleware.ts convention.
  */
 export function proxy(request: NextRequest) {
+  if (isMarketingMode()) {
+    return NextResponse.next();
+  }
+
   const { pathname } = request.nextUrl;
   const accessToken = request.cookies.get('forgelab_access_token');
   const refreshToken = request.cookies.get('forgelab_refresh_token');

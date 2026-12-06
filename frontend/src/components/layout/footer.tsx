@@ -1,72 +1,168 @@
 import React from 'react';
 import Link from 'next/link';
-import { Terminal } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
+import { ForgeLogo } from '@/components/marketing/motion-primitives';
+import { SITE_CONFIG } from '@/lib/config/site';
 
 export function Footer() {
   return (
-    <footer className="w-full border-t border-surface-border bg-background py-10 text-xs">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        <div className="flex flex-col md:flex-row items-start justify-between gap-8 mb-8">
-          <div className="space-y-2 max-w-sm">
-            <div className="flex items-center gap-2">
-              <div className="w-5 h-5 rounded border border-surface-border bg-surface-elevated flex items-center justify-center text-white">
-                <Terminal className="w-3 h-3" />
+    <footer className="relative z-10 w-full border-t border-white/10 bg-[#06070a]/90 backdrop-blur-md py-12 sm:py-14 text-xs">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-10">
+          {/* Brand Summary */}
+          <div className="md:col-span-5 space-y-3.5">
+            <Link href="/" className="inline-flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg border border-white/15 bg-white/[0.04] flex items-center justify-center">
+                <ForgeLogo className="w-4 h-4" />
               </div>
-              <span className="font-semibold text-white">ForgeLAB</span>
-            </div>
-            <p className="text-neutral-400 leading-relaxed text-[11px]">
-              Self-hosted application deployment platform. Docker builds, health-check gated releases, and zero-downtime rollback safety.
+              <span className="text-sm font-bold tracking-tight text-white">{SITE_CONFIG.name}</span>
+            </Link>
+            <p className="text-neutral-300 font-medium text-xs">
+              {SITE_CONFIG.tagline}
             </p>
+            <p className="text-neutral-400 leading-relaxed text-xs max-w-sm">
+              Self-hosted Docker application deployment platform. Clone the repository to run the Go control plane, PostgreSQL, Redis, and container runtime on your own machine or server.
+            </p>
+            <div className="pt-1">
+              <code className="inline-block px-2.5 py-1 rounded-md border border-white/10 bg-white/[0.03] font-mono text-[11px] text-emerald-300 select-all">
+                {SITE_CONFIG.cloneCommand}
+              </code>
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-8 text-neutral-400">
+          {/* Link Columns */}
+          <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-8 text-neutral-400">
             <div>
-              <div className="font-semibold text-neutral-200 mb-2">Platform</div>
-              <ul className="space-y-1.5">
+              <h3 className="font-semibold text-neutral-200 mb-3 text-xs uppercase tracking-wider font-mono">
+                Platform
+              </h3>
+              <ul className="space-y-2">
                 <li>
-                  <Link href="#features" className="hover:text-white transition-colors">
+                  <Link href="/#features" className="hover:text-white transition-colors">
                     Features
                   </Link>
                 </li>
                 <li>
-                  <Link href="#workflow" className="hover:text-white transition-colors">
-                    Workflow
+                  <Link href="/#architecture" className="hover:text-white transition-colors">
+                    Architecture
                   </Link>
                 </li>
                 <li>
-                  <Link href="#architecture" className="hover:text-white transition-colors">
-                    Architecture
+                  <Link href="/#how-it-works" className="hover:text-white transition-colors">
+                    How It Works
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/#quick-start" className="hover:text-white transition-colors">
+                    Quick Start
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/#faq" className="hover:text-white transition-colors">
+                    FAQ
                   </Link>
                 </li>
               </ul>
             </div>
 
             <div>
-              <div className="font-semibold text-neutral-200 mb-2">Resources</div>
-              <ul className="space-y-1.5">
+              <h3 className="font-semibold text-neutral-200 mb-3 text-xs uppercase tracking-wider font-mono">
+                Documentation
+              </h3>
+              <ul className="space-y-2">
                 <li>
                   <a
-                    href="https://github.com/Estifanos58/ForgeLAB"
+                    href={SITE_CONFIG.readmeUrl}
                     target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-white transition-colors"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
                   >
-                    GitHub
+                    <span>README</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
                   </a>
                 </li>
                 <li>
-                  <Link href="/dashboard" className="hover:text-white transition-colors">
-                    Dashboard
-                  </Link>
+                  <a
+                    href={SITE_CONFIG.docsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <span>Engineering Docs</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={SITE_CONFIG.devGuideUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <span>Installation Guide</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={SITE_CONFIG.securityUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <span>Security Policy</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="font-semibold text-neutral-200 mb-3 text-xs uppercase tracking-wider font-mono">
+                Project
+              </h3>
+              <ul className="space-y-2">
+                <li>
+                  <a
+                    href={SITE_CONFIG.repositoryUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <span>GitHub Repository</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={SITE_CONFIG.licenseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <span>License Terms</span>
+                    <ArrowUpRight className="w-3 h-3 text-neutral-500" aria-hidden="true" />
+                  </a>
                 </li>
               </ul>
             </div>
           </div>
         </div>
 
-        <div className="pt-6 border-t border-surface-border flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500 font-mono">
-          <div>© {new Date().getFullYear()} ForgeLAB. Open source under MIT.</div>
-          <div>Local-first developer infrastructure</div>
+        <div className="pt-6 border-t border-white/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[11px] text-neutral-500 font-mono">
+          <div>
+            &copy; {new Date().getFullYear()} {SITE_CONFIG.author}. All rights reserved.{' '}
+            <a
+              href={SITE_CONFIG.licenseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-neutral-400 hover:text-white underline underline-offset-4 decoration-neutral-700 transition-colors"
+            >
+              See LICENSE
+            </a>
+            .
+          </div>
+          <div>Public showcase &bull; Self-hosted runtime runs on your infrastructure</div>
         </div>
       </div>
     </footer>

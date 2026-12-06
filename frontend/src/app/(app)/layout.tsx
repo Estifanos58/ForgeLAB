@@ -1,18 +1,17 @@
-'use client';
-
 import React from 'react';
-import { useAuth } from '@/features/auth/use-auth';
+import { isMarketingMode } from '@/lib/config/deployment-mode';
+import { SelfHostedRequiredView } from '@/components/marketing/self-hosted-required-view';
+import { AppAuthShell } from '@/components/providers/app-auth-shell';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { loading } = useAuth();
-
-  if (loading) {
+  if (isMarketingMode()) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background text-neutral-400">
-        <div className="animate-pulse text-sm">Loading ForgeLAB...</div>
-      </div>
+      <SelfHostedRequiredView
+        section="Operational Console & Dashboard"
+        routeHint="/dashboard"
+      />
     );
   }
 
-  return <>{children}</>;
+  return <AppAuthShell>{children}</AppAuthShell>;
 }
