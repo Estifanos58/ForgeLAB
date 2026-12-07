@@ -9,7 +9,7 @@ const siteUrl = getConfiguredSiteUrl();
 const marketingOnly = isMarketingMode();
 
 export const viewport: Viewport = {
-  themeColor: '#06070a',
+  themeColor: '#07080b',
   colorScheme: 'dark',
 };
 

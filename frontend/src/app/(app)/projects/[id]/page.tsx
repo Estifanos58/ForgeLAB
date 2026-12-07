@@ -34,7 +34,7 @@ import {
 import { cn } from '@/lib/utils/cn';
 
 interface ProjectPageProps {
-  params?: Promise<{ id: string }> | { id?: string };
+  params?: Promise<{ id: string }>;
 }
 
 function derivePrimaryPreviewUrl(project: Project | null): string | null {

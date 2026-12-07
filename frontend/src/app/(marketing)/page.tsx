@@ -32,7 +32,7 @@ export default function MarketingPage() {
   };
 
   return (
-    <div className="relative flex flex-col min-h-screen bg-[#06070a] text-foreground overflow-x-clip">
+    <div className="relative flex flex-col min-h-screen bg-[#07080b] text-foreground overflow-x-clip">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareStructuredData) }}

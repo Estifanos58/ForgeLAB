@@ -47,7 +47,7 @@ const ARCH_NODES: ArchNode[] = [
     subtitle: 'Source & Compose Stack',
     endpoint: 'github.com/Estifanos58/ForgeLAB',
     summary:
-      'Contains the Go control plane, Local Agent CLI, Public Gateway daemon, SQL migrations (000001–000027), Next.js console, and docker-compose.yml.',
+      'Contains the Go control plane, Local Agent CLI, Public Gateway daemon, SQL migrations (000001-000027), Next.js console, and docker-compose.yml.',
     details: ['Clone via git clone', 'Includes .env.example template', 'Bundled Caddy & Compose stack'],
     icon: <GitBranch className="w-4 h-4 text-sky-400" aria-hidden="true" />,
   },
@@ -55,9 +55,9 @@ const ARCH_NODES: ArchNode[] = [
     id: 'user-install',
     step: '03',
     zone: 'self-hosted',
-    title: "User's ForgeLAB Installation",
+    title: "User's ForgeLAB Instance",
     subtitle: 'Your Machine or VPS',
-    endpoint: 'http://localhost:3000 • Agent :4142',
+    endpoint: ':3000 • Agent :4142',
     summary:
       'Your own full-stack ForgeLAB instance. Runs the operational dashboard, authentication (or optional guest mode), and optional Local Agent folder picker.',
     details: ['Browser console on :3000', 'Same-origin /api/* reverse proxy', 'Optional host Local Agent (:4142)'],
@@ -67,8 +67,8 @@ const ARCH_NODES: ArchNode[] = [
     id: 'control-plane',
     step: '04',
     zone: 'self-hosted',
-    title: 'Go Backend / Postgres / Redis',
-    subtitle: 'Single Control Plane',
+    title: 'Go Control Plane',
+    subtitle: 'API, Postgres 16 & Redis 7',
     endpoint: 'Go :8080 • PG 16 • Redis 7',
     summary:
       'Coordinates REST/WebSocket APIs, discovery & DAG planning, AES-256-GCM secret encryption, Redis lease queues, metrics sampling, and audit logging.',
@@ -81,7 +81,7 @@ const ARCH_NODES: ArchNode[] = [
     zone: 'self-hosted',
     title: 'Docker Engine',
     subtitle: 'Isolated Container Runtime',
-    endpoint: 'Docker SDK • Ports 10000–60000',
+    endpoint: 'Docker SDK • 10000–60000',
     summary:
       'Streams .dockerignore-pruned build contexts, enforces CapDrop ALL & capability allowlists, allocates dynamic host ports, and isolates tenant networks.',
     details: ['No-new-privileges & CapDrop ALL', 'Direct TAR symlink escape checks', 'Project-scoped Docker volumes'],
@@ -91,9 +91,9 @@ const ARCH_NODES: ArchNode[] = [
     id: 'user-apps',
     step: '06',
     zone: 'self-hosted',
-    title: 'User Applications',
-    subtitle: 'Running Services & Ingress',
-    endpoint: 'Localhost / Caddy TLS / Tunnels',
+    title: 'Deployed Services',
+    subtitle: 'Running Apps & Ingress',
+    endpoint: 'Caddy TLS • Tunnels',
     summary:
       'Your deployed multi-service apps running on isolated Docker networks with health-gated promotion, optional Caddy HTTPS domains, and preview sharing.',
     details: ['Multi-service Compose stacks', 'Optional blue-green TrafficRouter', 'Cloudflare or Gateway tunnels'],
@@ -109,110 +109,57 @@ export function ArchitectureSection() {
     <section
       id="architecture"
       aria-labelledby="architecture-heading"
-      className="relative z-10 py-20 sm:py-28 border-t border-white/10"
+      className="relative z-10 scroll-mt-20 py-20 sm:py-24 border-t border-white/10"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <RevealOnScroll>
-          <div className="max-w-3xl mb-12 space-y-3">
-            <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-emerald-400">
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Self-Hosting Architecture</span>
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-10">
+            <div className="max-w-2xl space-y-3">
+              <div className="inline-flex items-center gap-2 text-xs font-mono text-emerald-400">
+                <Database className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>01 / Self-Hosting Architecture</span>
+              </div>
+              <h2
+                id="architecture-heading"
+                className="text-2xl sm:text-4xl font-bold tracking-[-0.025em] text-[#F4F6F8] [text-wrap:balance]"
+              >
+                Clear boundary between public showcase and your runtime.
+              </h2>
             </div>
-            <h2
-              id="architecture-heading"
-              className="text-2xl sm:text-4xl font-bold tracking-tight text-white"
-            >
-              Clear boundary between public introduction and your runtime.
-            </h2>
-            <p className="text-sm sm:text-base text-neutral-400 leading-relaxed">
-              This website is strictly a public showcase. When you clone ForgeLAB, the entire control plane, database, queue, and Docker build pipeline run inside infrastructure you own. Click any node below to inspect its boundary.
+            <p className="text-sm sm:text-[15px] text-neutral-400 leading-relaxed max-w-md">
+              This website is strictly informational. Once cloned, the Go control plane, database, queue, and Docker build pipeline execute solely inside hardware you own.
             </p>
           </div>
         </RevealOnScroll>
 
-        <RevealOnScroll delayMs={80}>
-          <div className="rounded-2xl border border-white/10 bg-[#0a0c10]/85 backdrop-blur-xl p-5 sm:p-7 space-y-6 shadow-2xl">
-            {/* Zone Legend */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10 text-xs font-mono">
-              <div className="flex flex-wrap items-center gap-4">
+        <RevealOnScroll delayMs={60}>
+          <div className="rounded-lg border border-white/12 bg-[#0a0c11] overflow-hidden shadow-2xl">
+            {/* Schematic Top Legend */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/10 bg-[#080a0e] text-xs font-mono">
+              <div className="flex flex-wrap items-center gap-5">
                 <span className="inline-flex items-center gap-2 text-sky-300">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-500/20 border border-sky-400/60" aria-hidden="true" />
-                  <span>Public Layer (Informational Only)</span>
+                  <span className="w-2 h-2 rounded-[2px] bg-sky-400" aria-hidden="true" />
+                  <span>Public Layer (Static Showcase)</span>
                 </span>
                 <span className="inline-flex items-center gap-2 text-emerald-300">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/20 border border-emerald-400/60" aria-hidden="true" />
-                  <span>Your Self-Hosted Machine or Server</span>
+                  <span className="w-2 h-2 rounded-[2px] bg-emerald-400" aria-hidden="true" />
+                  <span>Self-Hosted Boundary (Your Machine / VPS)</span>
                 </span>
               </div>
-              <span className="text-neutral-500 text-[11px]">Interactive topology &bull; Select a node</span>
+              <span className="text-neutral-400 text-[11px]">Select any node to inspect boundary</span>
             </div>
 
-            {/* Horizontal Pipeline Nodes */}
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-11 gap-3 items-stretch">
-              {/* Public Zone Wrapper (cols 1-3 on xl) */}
-              <div className="xl:col-span-4 rounded-xl border border-sky-500/25 bg-sky-500/[0.03] p-3 sm:p-4 flex flex-col justify-between gap-3">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-sky-300">
-                  Public Distribution
+            {/* Two-Zone Schematic Surface separated by Trust Boundary */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-white/10">
+              {/* Public Zone (4 cols) */}
+              <div className="xl:col-span-4 p-4 sm:p-6 bg-sky-500/[0.02] space-y-4">
+                <div className="flex items-center justify-between text-[11px] font-mono text-sky-300">
+                  <span>Public Distribution</span>
+                  <span className="text-neutral-500">Zero runtime state</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch flex-1">
-                  {ARCH_NODES.slice(0, 2).map((node, idx) => {
-                    const selected = node.id === selectedId;
-                    return (
-                      <React.Fragment key={node.id}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedId(node.id)}
-                          aria-pressed={selected}
-                          className={cn(
-                            'text-left p-3.5 rounded-lg border transition-all flex flex-col justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400',
-                            selected
-                              ? 'border-sky-400/60 bg-sky-500/15 shadow-[0_0_24px_rgba(56,189,248,0.16)]'
-                              : 'border-white/10 bg-[#0d1016] hover:border-sky-400/35 hover:bg-white/[0.04]'
-                          )}
-                        >
-                          <div className="flex items-center justify-between">
-                            {node.icon}
-                            <span className="text-[10px] font-mono text-neutral-500">
-                              {idx === 0 ? 'Step 01 →' : 'Step 02'}
-                            </span>
-                          </div>
-                          <div>
-                            <div className="text-xs font-semibold text-white">{node.title}</div>
-                            <div className="text-[11px] text-neutral-400 mt-0.5">{node.subtitle}</div>
-                          </div>
-                        </button>
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              </div>
 
-              {/* Animated Bridge Connector */}
-              <div className="hidden xl:flex xl:col-span-1 flex-col items-center justify-center gap-1 text-center">
-                <span className="text-[10px] font-mono text-neutral-400">git clone</span>
-                <svg viewBox="0 0 80 20" className="w-16 h-5" aria-hidden="true">
-                  <line
-                    x1="2"
-                    y1="10"
-                    x2="70"
-                    y2="10"
-                    stroke="#34d399"
-                    strokeWidth="1.5"
-                    className="animate-forge-flow"
-                  />
-                  <polygon points="68,6 77,10 68,14" fill="#34d399" />
-                </svg>
-                <span className="text-[10px] font-mono text-emerald-400">self-host</span>
-              </div>
-
-              {/* Self-Hosted Zone Wrapper (cols 6-11 on xl) */}
-              <div className="xl:col-span-6 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.03] p-3 sm:p-4 flex flex-col justify-between gap-3">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-emerald-300">
-                  <span>Your Own Infrastructure (Laptop, Workstation, or VPS)</span>
-                  <span className="hidden sm:inline text-emerald-400/80">100% Private Control</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1">
-                  {ARCH_NODES.slice(2).map((node, idx) => {
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-3">
+                  {ARCH_NODES.slice(0, 2).map((node) => {
                     const selected = node.id === selectedId;
                     return (
                       <button
@@ -221,21 +168,109 @@ export function ArchitectureSection() {
                         onClick={() => setSelectedId(node.id)}
                         aria-pressed={selected}
                         className={cn(
-                          'text-left p-3 rounded-lg border transition-all flex flex-col justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400',
+                          'text-left p-3.5 rounded-md border transition-colors flex items-start gap-3 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400',
                           selected
-                            ? 'border-emerald-400/60 bg-emerald-500/15 shadow-[0_0_24px_rgba(16,185,129,0.18)]'
-                            : 'border-white/10 bg-[#0d1016] hover:border-emerald-400/35 hover:bg-white/[0.04]'
+                            ? 'border-sky-400/60 bg-sky-500/12'
+                            : 'border-white/10 bg-[#0d1017] hover:border-sky-400/35 hover:bg-[#111620]'
                         )}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="w-8 h-8 rounded border border-white/10 bg-[#080a0e] flex items-center justify-center shrink-0 mt-0.5">
                           {node.icon}
-                          <span className="text-[10px] font-mono text-neutral-500">
-                            {idx < 3 ? `${node.step} →` : node.step}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-white truncate">{node.title}</span>
+                            <span className="text-[10px] font-mono text-neutral-500 shrink-0">{node.step}</span>
+                          </div>
+                          <div className="text-[11px] text-neutral-400 mt-0.5">{node.subtitle}</div>
+                          <div className="text-[10px] font-mono text-sky-300/80 mt-1.5 truncate">{node.endpoint}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Self-Hosted Zone (8 cols) */}
+              <div className="xl:col-span-8 p-4 sm:p-6 bg-emerald-500/[0.015] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className="inline-flex items-center gap-2 text-emerald-300">
+                    <span>Your Infrastructure</span>
+                    <span className="text-neutral-600" aria-hidden="true">/</span>
+                    <span className="text-neutral-400">git clone &rarr; docker compose up</span>
+                  </span>
+                  <span className="text-emerald-400/90">100% Local &amp; Private</span>
+                </div>
+
+                {/* Animated Signal Flow Connector Bar */}
+                <div className="hidden sm:flex items-center gap-2 px-1" aria-hidden="true">
+                  <span className="text-[10px] font-mono text-neutral-500 shrink-0">:3000</span>
+                  <svg viewBox="0 0 400 14" className="w-full h-3.5" preserveAspectRatio="none">
+                    <line
+                      x1="0"
+                      y1="7"
+                      x2="400"
+                      y2="7"
+                      stroke="rgba(255,255,255,0.08)"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="0"
+                      y1="7"
+                      x2="400"
+                      y2="7"
+                      stroke="#10b981"
+                      strokeOpacity="0.65"
+                      strokeWidth="1.5"
+                      className="animate-forge-flow"
+                    />
+                    <line
+                      x1="0"
+                      y1="7"
+                      x2="400"
+                      y2="7"
+                      stroke="#34d399"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      className="animate-forge-packet"
+                    />
+                  </svg>
+                  <span className="text-[10px] font-mono text-emerald-400 shrink-0">10000&ndash;60000</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {ARCH_NODES.slice(2).map((node) => {
+                    const selected = node.id === selectedId;
+                    return (
+                      <button
+                        key={node.id}
+                        type="button"
+                        onClick={() => setSelectedId(node.id)}
+                        aria-pressed={selected}
+                        className={cn(
+                          'text-left p-3.5 rounded-md border transition-colors flex flex-col justify-between gap-3 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400',
+                          selected
+                            ? 'border-emerald-400/60 bg-emerald-500/12'
+                            : 'border-white/10 bg-[#0d1017] hover:border-emerald-400/35 hover:bg-[#111620]'
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="w-7 h-7 rounded border border-white/10 bg-[#080a0e] flex items-center justify-center">
+                            {node.icon}
+                          </div>
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-neutral-500">
+                            {selected && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                            )}
+                            <span>{node.step}</span>
                           </span>
                         </div>
                         <div>
                           <div className="text-xs font-semibold text-white leading-snug">{node.title}</div>
                           <div className="text-[11px] text-neutral-400 mt-0.5 leading-snug">{node.subtitle}</div>
+                        </div>
+                        <div className="pt-2 border-t border-white/[0.06] text-[10px] font-mono text-emerald-300/80 leading-snug break-words">
+                          {node.endpoint}
                         </div>
                       </button>
                     );
@@ -244,16 +279,16 @@ export function ArchitectureSection() {
               </div>
             </div>
 
-            {/* Active Node Detail Inspector */}
-            <div className="rounded-xl border border-white/10 bg-[#07090d] p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+            {/* Active Node Detail Strip */}
+            <div className="border-t border-white/10 bg-[#07080b] p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
               <div className="lg:col-span-7 space-y-2">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span
                     className={cn(
-                      'px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider border',
+                      'px-2 py-0.5 rounded text-[11px] font-mono border',
                       activeNode.zone === 'public'
-                        ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                        : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                     )}
                   >
                     {activeNode.zone === 'public' ? 'Public Layer' : 'Self-Hosted Layer'}
@@ -263,19 +298,21 @@ export function ArchitectureSection() {
                 <h3 className="text-base sm:text-lg font-semibold text-white">
                   {activeNode.step}. {activeNode.title}
                 </h3>
-                <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">{activeNode.summary}</p>
+                <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed max-w-2xl">
+                  {activeNode.summary}
+                </p>
               </div>
 
-              <div className="lg:col-span-5 space-y-2 lg:border-l lg:border-white/10 lg:pl-5">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-neutral-500">
+              <div className="lg:col-span-5 space-y-2 lg:border-l lg:border-white/10 lg:pl-6">
+                <div className="text-[11px] font-mono text-neutral-400">
                   Verified Responsibilities
                 </div>
                 <ul className="space-y-1.5">
                   {activeNode.details.map((detail) => (
-                    <li key={detail} className="flex items-center gap-2 text-xs text-neutral-300">
+                    <li key={detail} className="flex items-center gap-2 text-xs text-neutral-200">
                       <ArrowRight
                         className={cn(
-                          'w-3 h-3 shrink-0',
+                          'w-3.5 h-3.5 shrink-0',
                           activeNode.zone === 'public' ? 'text-sky-400' : 'text-emerald-400'
                         )}
                         aria-hidden="true"

@@ -9,6 +9,9 @@
   --surface-elevated: #18181c;
   --surface-border: #26262b;
   --border: #26262b;
+  --forge-canvas: #07080b;
+  --forge-panel: #0c0e13;
+  --forge-inset: #080a0e;
   color-scheme: dark;
 }
 
@@ -52,7 +55,7 @@
 
 .glow-card {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 4px 20px -2px rgba(0, 0, 0, 0.5);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .glow-card:hover {
@@ -63,32 +66,14 @@
 /* Marketing Infrastructure Grid & Motion Graphics */
 .bg-infra-grid {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
   background-size: 48px 48px;
 }
 
 .bg-infra-dots {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
   background-size: 24px 24px;
-}
-
-@keyframes forge-float {
-  0%, 100% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(0, -10px, 0);
-  }
-}
-
-@keyframes forge-float-alt {
-  0%, 100% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(8px, 8px, 0);
-  }
 }
 
 @keyframes forge-flow-dash {
@@ -97,21 +82,100 @@
   }
 }
 
-@keyframes forge-aura-pulse {
+@keyframes forge-packet-travel {
+  0% {
+    stroke-dashoffset: 420;
+  }
+  100% {
+    stroke-dashoffset: -420;
+  }
+}
+
+@keyframes forge-aura-breathe {
+  0%, 100% {
+    opacity: 0.7;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-50%, 10px, 0) scale(1.08);
+  }
+}
+
+@keyframes forge-scan-y {
+  0% {
+    transform: translate3d(0, -15vh, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(0, 105vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes forge-beacon-ring {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.75);
+  }
+  70% {
+    opacity: 0.15;
+    transform: scale(2.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+@keyframes forge-beam-x {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(250%, 0, 0);
+  }
+}
+
+@keyframes forge-node-pulse {
   0%, 100% {
     opacity: 0.45;
     transform: scale(1);
   }
   50% {
-    opacity: 0.75;
-    transform: scale(1.06);
+    opacity: 1;
+    transform: scale(1.45);
+  }
+}
+
+@keyframes forge-cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+@keyframes forge-progress-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
   }
 }
 
 @keyframes forge-hero-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0);
+    transform: translate3d(0, 10px, 0);
   }
   to {
     opacity: 1;
@@ -119,37 +183,83 @@
   }
 }
 
-.animate-forge-float {
-  animation: forge-float 8s ease-in-out infinite;
-}
-
-.animate-forge-float-alt {
-  animation: forge-float-alt 11s ease-in-out infinite;
+@keyframes forge-log-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .animate-forge-flow {
   stroke-dasharray: 6 8;
-  animation: forge-flow-dash 1.6s linear infinite;
+  animation: forge-flow-dash 1.2s linear infinite;
+}
+
+.animate-forge-packet {
+  stroke-dasharray: 72 348;
+  animation: forge-packet-travel 4.2s linear infinite;
+}
+
+.animate-forge-packet-slow {
+  stroke-dasharray: 56 364;
+  animation: forge-packet-travel 6s linear infinite reverse;
 }
 
 .animate-forge-aura {
-  animation: forge-aura-pulse 9s ease-in-out infinite;
+  animation: forge-aura-breathe 7s ease-in-out infinite;
+}
+
+.animate-forge-scan {
+  animation: forge-scan-y 9s linear infinite;
+}
+
+.animate-forge-beacon {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: forge-beacon-ring 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-forge-beam {
+  animation: forge-beam-x 4.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-forge-node {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: forge-node-pulse 2.6s ease-in-out infinite;
+}
+
+.animate-forge-cursor {
+  animation: forge-cursor-blink 1s steps(2, start) infinite;
+}
+
+.animate-forge-progress {
+  transform-origin: left center;
+  animation: forge-progress-fill var(--forge-duration, 4.8s) linear forwards;
 }
 
 .animate-forge-enter {
-  animation: forge-hero-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: forge-hero-enter 0.48s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-forge-enter-delay-1 {
-  animation: forge-hero-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+  animation: forge-hero-enter 0.48s cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
 }
 
 .animate-forge-enter-delay-2 {
-  animation: forge-hero-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) 160ms both;
+  animation: forge-hero-enter 0.48s cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
 }
 
 .animate-forge-enter-delay-3 {
-  animation: forge-hero-enter 0.7s cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+  animation: forge-hero-enter 0.54s cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
+}
+
+.animate-forge-log {
+  animation: forge-log-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Restrained scrollbar for terminals and lists */
@@ -181,14 +291,21 @@
     scroll-behavior: auto !important;
   }
 
-  .animate-forge-float,
-  .animate-forge-float-alt,
   .animate-forge-flow,
+  .animate-forge-packet,
+  .animate-forge-packet-slow,
   .animate-forge-aura,
+  .animate-forge-scan,
+  .animate-forge-beacon,
+  .animate-forge-beam,
+  .animate-forge-node,
+  .animate-forge-cursor,
+  .animate-forge-progress,
   .animate-forge-enter,
   .animate-forge-enter-delay-1,
   .animate-forge-enter-delay-2,
   .animate-forge-enter-delay-3,
+  .animate-forge-log,
   .animate-pulse,
   .animate-ping {
     animation: none !important;

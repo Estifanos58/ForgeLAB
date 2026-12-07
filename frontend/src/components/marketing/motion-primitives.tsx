@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { cn } from '@/lib/utils/cn';
+import React, { useEffect, useState } from 'react';
 
 /**
  * Tracks the user's `prefers-reduced-motion` OS/browser setting safely.
@@ -33,59 +32,11 @@ interface RevealOnScrollProps {
 }
 
 /**
- * Scroll-triggered entrance wrapper using IntersectionObserver.
- * Uses only opacity + transform to avoid layout shifts, and respects reduced-motion.
+ * Scroll-reveal wrapper that never traps sections at opacity: 0 on fast scrolls,
+ * anchor jumps, or narrow mobile viewports.
  */
-export function RevealOnScroll({ children, className, delayMs = 0 }: RevealOnScrollProps) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const reducedMotion = useReducedMotion();
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    if (reducedMotion) {
-      setVisible(true);
-      return;
-    }
-    const el = ref.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setVisible(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' }
-    );
-
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [reducedMotion]);
-
-  if (reducedMotion) {
-    return <div className={className}>{children}</div>;
-  }
-
-  return (
-    <div
-      ref={ref}
-      className={cn(
-        'transition-all duration-700 ease-out will-change-[opacity,transform]',
-        visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4',
-        className
-      )}
-      style={{ transitionDelay: visible ? `${delayMs}ms` : '0ms' }}
-    >
-      {children}
-    </div>
-  );
+export function RevealOnScroll({ children, className }: RevealOnScrollProps) {
+  return <div className={className}>{children}</div>;
 }
 
 /**
@@ -106,7 +57,7 @@ export function ForgeLogo({ className = 'w-5 h-5' }: { className?: string }) {
         height="19"
         rx="5"
         stroke="currentColor"
-        strokeOpacity="0.3"
+        strokeOpacity="0.35"
         strokeWidth="1.5"
       />
       <path
@@ -127,76 +78,159 @@ export function ForgeLogo({ className = 'w-5 h-5' }: { className?: string }) {
 }
 
 /**
- * Lightweight ambient background featuring animated radial glows, architectural grid,
- * and floating network nodes with connected data lines.
+ * Full-viewport kinetic infrastructure canvas: coordinate grid, breathing horizon glow,
+ * sweeping scan beam, pointer-reactive spotlight, and glowing orthogonal data packets.
  */
 export function AmbientBackdrop() {
+  const reducedMotion = useReducedMotion();
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (reducedMotion || typeof window === 'undefined') return;
+    let rafId = 0;
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      const x = e.clientX;
+      const y = e.clientY;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        setPointer({ x, y });
+      });
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      cancelAnimationFrame(rafId);
+    };
+  }, [reducedMotion]);
+
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none"
     >
-      {/* Subtle architectural grid with top/bottom mask */}
-      <div className="absolute inset-0 bg-infra-grid opacity-75 [mask-image:radial-gradient(ellipse_90%_70%_at_50%_15%,#000_55%,transparent_100%)]" />
+      {/* Coordinate Grid */}
+      <div className="absolute inset-0 bg-infra-grid opacity-80 [mask-image:radial-gradient(ellipse_95%_85%_at_50%_20%,#000_55%,transparent_100%)]" />
 
-      {/* Animated emerald & sky atmospheric glows */}
-      <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[900px] h-[460px] rounded-full bg-gradient-to-r from-emerald-500/12 via-cyan-500/10 to-blue-600/12 blur-[120px] animate-forge-aura" />
-      <div className="hidden md:block absolute top-[38%] -left-44 w-[480px] h-[480px] rounded-full bg-emerald-500/[0.06] blur-[120px] animate-forge-float" />
-      <div className="hidden md:block absolute top-[55%] -right-44 w-[520px] h-[520px] rounded-full bg-sky-500/[0.06] blur-[130px] animate-forge-float-alt" />
+      {/* Pointer-Reactive Grid Illumination (Desktop mouse) */}
+      {pointer && !reducedMotion && (
+        <div
+          className="hidden lg:block absolute inset-0 transition-opacity duration-300"
+          style={{
+            background: `radial-gradient(460px circle at ${pointer.x}px ${pointer.y}px, rgba(16, 185, 129, 0.08), rgba(56, 189, 248, 0.04) 40%, transparent 72%)`,
+          }}
+        />
+      )}
 
-      {/* Lightweight connected network constellation (desktop/tablet) */}
+      {/* Breathing Top Horizon Atmosphere */}
+      <div className="absolute -top-44 left-1/2 w-[1080px] h-[460px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.18)_0%,rgba(56,189,248,0.10)_48%,transparent_75%)] blur-[72px] animate-forge-aura" />
+
+      {/* Sweeping Telemetry Scan Line */}
+      {!reducedMotion && (
+        <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-transparent via-emerald-400/[0.04] to-transparent animate-forge-scan" />
+      )}
+
+      {/* Full-Viewport Orthogonal Signal Traces & Beacons */}
       <svg
-        className="hidden md:block absolute inset-x-0 top-0 w-full h-[760px] opacity-35"
-        viewBox="0 0 1440 760"
+        className="absolute inset-0 w-full h-full opacity-85"
+        viewBox="0 0 1440 900"
         fill="none"
-        preserveAspectRatio="xMidYMin slice"
+        preserveAspectRatio="xMidYMid slice"
       >
         <defs>
-          <linearGradient id="forge-node-line-1" x1="0%" y1="0%" x2="100%" y2="0%">
+          <linearGradient id="forge-bus-emerald" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stopColor="#10b981" stopOpacity="0" />
-            <stop offset="50%" stopColor="#10b981" stopOpacity="0.45" />
+            <stop offset="50%" stopColor="#34d399" stopOpacity="0.95" />
             <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
           </linearGradient>
-          <linearGradient id="forge-node-line-2" x1="0%" y1="0%" x2="100%" y2="100%">
+          <linearGradient id="forge-bus-sky" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stopColor="#38bdf8" stopOpacity="0" />
-            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.35" />
+            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.9" />
             <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
           </linearGradient>
+          <filter id="forge-signal-glow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="3" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
         </defs>
 
-        {/* Connected lines */}
-        <path
-          d="M 140 160 L 340 240 L 520 130"
-          stroke="url(#forge-node-line-1)"
-          strokeWidth="1"
-          className="animate-forge-flow"
-        />
-        <path
-          d="M 960 120 L 1140 220 L 1310 150"
-          stroke="url(#forge-node-line-2)"
-          strokeWidth="1"
-          className="animate-forge-flow"
-        />
-        <path
-          d="M 240 480 L 420 560 M 1020 530 L 1220 440"
-          stroke="url(#forge-node-line-1)"
-          strokeWidth="1"
-          className="animate-forge-flow"
-        />
+        {/* Subtle static circuit tracks aligned to grid */}
+        <path d="M 48 144 H 336 V 240 H 672" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        <path d="M 1392 144 H 1056 V 240 H 768" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        <path d="M 96 480 H 384 V 384 H 624" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+        <path d="M 1344 528 H 1056 V 432 H 816" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+        <path d="M 144 768 H 480 V 672 H 720" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+        <path d="M 1296 768 H 960 V 672 H 720" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
 
-        {/* Floating nodes */}
-        <g className="animate-forge-float">
-          <circle cx="140" cy="160" r="3" fill="#10b981" fillOpacity="0.6" />
-          <circle cx="340" cy="240" r="3.5" fill="#38bdf8" fillOpacity="0.5" />
-          <circle cx="520" cy="130" r="2.5" fill="#10b981" fillOpacity="0.55" />
-          <circle cx="240" cy="480" r="2.5" fill="#38bdf8" fillOpacity="0.45" />
+        {/* Travelling glowing signal packets */}
+        <g filter="url(#forge-signal-glow)">
+          <path
+            d="M 48 144 H 336 V 240 H 672"
+            stroke="url(#forge-bus-emerald)"
+            strokeWidth="2"
+            strokeLinecap="round"
+            className="animate-forge-packet"
+          />
+          <path
+            d="M 1392 144 H 1056 V 240 H 768"
+            stroke="url(#forge-bus-sky)"
+            strokeWidth="2"
+            strokeLinecap="round"
+            className="animate-forge-packet-slow"
+          />
+          <path
+            d="M 96 480 H 384 V 384 H 624"
+            stroke="url(#forge-bus-sky)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            className="animate-forge-packet"
+            style={{ animationDelay: '-1.6s' }}
+          />
+          <path
+            d="M 1344 528 H 1056 V 432 H 816"
+            stroke="url(#forge-bus-emerald)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            className="animate-forge-packet-slow"
+            style={{ animationDelay: '-2.8s' }}
+          />
+          <path
+            d="M 144 768 H 480 V 672 H 720"
+            stroke="url(#forge-bus-emerald)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            className="animate-forge-packet"
+            style={{ animationDelay: '-2.1s' }}
+          />
+          <path
+            d="M 1296 768 H 960 V 672 H 720"
+            stroke="url(#forge-bus-sky)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            className="animate-forge-packet-slow"
+            style={{ animationDelay: '-1.1s' }}
+          />
         </g>
 
-        <g className="animate-forge-float-alt">
-          <circle cx="960" cy="120" r="2.5" fill="#38bdf8" fillOpacity="0.55" />
-          <circle cx="1140" cy="220" r="3.5" fill="#10b981" fillOpacity="0.5" />
-          <circle cx="1310" cy="150" r="3" fill="#38bdf8" fillOpacity="0.5" />
-          <circle cx="1220" cy="440" r="2.5" fill="#10b981" fillOpacity="0.45" />
+        {/* Expanding Sonar Beacons at key bus junctions */}
+        <g>
+          <circle cx="336" cy="144" r="6" stroke="#34d399" strokeWidth="1.2" className="animate-forge-beacon" />
+          <circle cx="336" cy="144" r="2.5" fill="#34d399" />
+
+          <circle cx="1056" cy="144" r="6" stroke="#38bdf8" strokeWidth="1.2" className="animate-forge-beacon" style={{ animationDelay: '0.8s' }} />
+          <circle cx="1056" cy="144" r="2.5" fill="#38bdf8" />
+
+          <circle cx="384" cy="480" r="5" stroke="#38bdf8" strokeWidth="1.2" className="animate-forge-beacon" style={{ animationDelay: '1.4s' }} />
+          <circle cx="384" cy="480" r="2.2" fill="#38bdf8" />
+
+          <circle cx="1056" cy="528" r="5" stroke="#34d399" strokeWidth="1.2" className="animate-forge-beacon" style={{ animationDelay: '1.9s' }} />
+          <circle cx="1056" cy="528" r="2.2" fill="#34d399" />
+
+          <circle cx="720" cy="672" r="6" stroke="#34d399" strokeWidth="1.2" className="animate-forge-beacon" style={{ animationDelay: '0.4s' }} />
+          <circle cx="720" cy="672" r="2.5" fill="#34d399" />
         </g>
       </svg>
     </div>

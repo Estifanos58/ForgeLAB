@@ -2,10 +2,17 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Check, Copy, GitBranch, Info, Lock, ShieldCheck, Terminal } from 'lucide-react';
+import { Check, Copy, GitBranch, Terminal } from 'lucide-react';
 import { SITE_CONFIG } from '@/lib/config/site';
 import { isFullAppMode } from '@/lib/config/deployment-mode';
 import { ProductPreview } from './product-preview';
+
+const RUNTIME_SPECS = [
+  { label: 'Control Plane', value: 'Go 1.26 (chi REST + WebSocket)' },
+  { label: 'State & Queue', value: 'PostgreSQL 16 + Redis 7' },
+  { label: 'Runtime Engine', value: 'Docker SDK (CapDrop: ALL)' },
+  { label: 'Ingress & Share', value: 'Caddy TLS + Cloudflare / Yamux' },
+] as const;
 
 export function HeroSection() {
   const [copied, setCopied] = useState(false);
@@ -24,123 +31,137 @@ export function HeroSection() {
   return (
     <section
       aria-labelledby="hero-heading"
-      className="relative z-10 pt-14 pb-20 sm:pt-20 sm:pb-28 overflow-hidden"
+      className="relative z-10 pt-10 pb-16 sm:pt-14 sm:pb-24"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Hero Copy Block */}
-        <div className="text-center max-w-4xl mx-auto space-y-6 mb-12 sm:mb-16">
-          {/* Self-hosted / Local-first positioning badge */}
-          <div className="animate-forge-enter inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/[0.07] backdrop-blur-md text-[11px] font-mono text-emerald-300">
-            <span className="relative flex h-2 w-2" aria-hidden="true">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-            </span>
-            <span>Self-Hosted &bull; Local-First Deployment Platform</span>
-          </div>
-
-          {/* Headline */}
-          <h1
-            id="hero-heading"
-            className="animate-forge-enter-delay-1 text-4xl sm:text-6xl lg:text-[64px] font-bold tracking-[-0.035em] text-white leading-[1.06]"
-          >
-            Your deployment platform.{' '}
-            <span className="bg-gradient-to-r from-emerald-300 via-cyan-300 to-sky-400 bg-clip-text text-transparent">
-              Your infrastructure.
-            </span>{' '}
-            Your rules.
-          </h1>
-
-          {/* Concise product description */}
-          <p className="animate-forge-enter-delay-2 text-base sm:text-lg text-neutral-300 leading-relaxed max-w-2xl mx-auto">
-            ForgeLAB is a self-hosted Docker deployment control plane you run on your own machine or server. Build from local folders or GitHub, orchestrate multi-service stacks, stream live WebSocket logs, and gate every release behind health checks with automatic rollback.
-          </p>
-
-          {/* Hosted website notice */}
-          <div className="animate-forge-enter-delay-2 inline-flex items-start sm:items-center gap-2 px-3.5 py-2 rounded-xl border border-white/10 bg-white/[0.03] text-xs text-neutral-400 max-w-2xl mx-auto text-left sm:text-center">
-            <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-            <span>
-              <strong className="text-neutral-200 font-medium">Public showcase only:</strong>{' '}
-              The backend, database, and Docker engine are not hosted here. Clone the repository to run ForgeLAB on your own infrastructure.
-            </span>
-          </div>
-
-          {/* Primary & Secondary CTAs */}
-          <div className="animate-forge-enter-delay-3 pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-            <a
-              href={SITE_CONFIG.repositoryUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-neutral-950 font-semibold text-sm shadow-[0_0_32px_rgba(16,185,129,0.25)] hover:shadow-[0_0_40px_rgba(16,185,129,0.4)] hover:brightness-105 active:scale-[0.99] transition-all"
-            >
-              <GitBranch className="w-4 h-4" aria-hidden="true" />
-              <span>Clone Repository</span>
-            </a>
-
-            <a
-              href="#quick-start"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] hover:border-white/25 text-white font-medium text-sm backdrop-blur-md transition-all group"
-            >
-              <span>Explore Quick Start</span>
-              <ArrowRight className="w-4 h-4 text-neutral-400 group-hover:translate-x-0.5 group-hover:text-white transition-all" aria-hidden="true" />
-            </a>
-          </div>
-
-          {/* Copyable Clone Snippet */}
-          <div className="animate-forge-enter-delay-3 flex flex-col items-center gap-2.5 pt-1">
-            <div className="inline-flex items-center gap-2 max-w-full rounded-xl border border-white/10 bg-[#0b0d12]/90 px-3.5 py-2 shadow-lg backdrop-blur-md">
-              <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-              <code className="text-[11px] sm:text-xs font-mono text-neutral-200 truncate select-all">
-                {SITE_CONFIG.cloneCommand}
-              </code>
-              <button
-                type="button"
-                onClick={handleCopyClone}
-                aria-label="Copy git clone command"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.05] hover:bg-white/[0.12] text-[11px] font-mono text-neutral-300 hover:text-white transition-colors shrink-0"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
-                    <span className="text-emerald-300">Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" aria-hidden="true" />
-                    <span>Copy</span>
-                  </>
-                )}
-              </button>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
+        {/* Asymmetric Split Editorial Hero Header */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-end">
+          {/* Left Column: Core Positioning & Actions */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="animate-forge-enter flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-emerald-300">
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-block w-2 h-2 rounded-[2px] bg-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Self-Hosted Deployment Platform</span>
+              </span>
+              <span className="hidden sm:inline text-neutral-600" aria-hidden="true">/</span>
+              <span className="hidden sm:inline text-neutral-400">Local-First Control Plane</span>
             </div>
 
-            {fullApp && (
-              <Link
-                href="/dashboard"
-                className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 hover:text-emerald-300 transition-colors"
+            <h1
+              id="hero-heading"
+              className="animate-forge-enter-delay-1 text-[34px] sm:text-5xl lg:text-[54px] font-bold tracking-[-0.035em] text-[#F4F6F8] leading-[1.05] [text-wrap:balance]"
+            >
+              Your deployment platform. Your infrastructure. Your rules.
+            </h1>
+
+            <p className="animate-forge-enter-delay-2 text-[15px] sm:text-[17px] text-neutral-300 leading-[1.6] max-w-2xl">
+              ForgeLAB is a single control-plane deployment platform you run on your own machine or server. Build from local directories or GitHub, orchestrate multi-service DAG stacks, stream live WebSocket logs, and gate every release behind health checks with automatic rollback.
+            </p>
+
+            <div className="animate-forge-enter-delay-3 pt-1 flex flex-col sm:flex-row sm:items-center gap-3">
+              <a
+                href={SITE_CONFIG.repositoryUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-neutral-950 font-semibold text-sm transition-[background-color,transform] hover:-translate-y-0.5 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07080b]"
               >
-                <span>Self-hosted instance detected locally &bull; Open Console</span>
-                <ArrowRight className="w-3 h-3" aria-hidden="true" />
-              </Link>
-            )}
+                <GitBranch className="w-4 h-4" aria-hidden="true" />
+                <span>Clone Repository</span>
+              </a>
+
+              <a
+                href="#quick-start"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-md border border-white/15 bg-[#0c0e13] hover:border-white/30 hover:bg-[#12161e] text-[#F4F6F8] font-medium text-sm transition-[background-color,border-color,transform] hover:-translate-y-0.5 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                <span>Quick Start Guide</span>
+              </a>
+
+              {fullApp && (
+                <Link
+                  href="/dashboard"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-mono text-emerald-300 hover:text-emerald-200 underline underline-offset-4 decoration-emerald-500/40 transition-colors"
+                >
+                  <span>Open Local Console</span>
+                </Link>
+              )}
+            </div>
           </div>
 
-          {/* Grounded Capabilities Strip */}
-          <div className="pt-2 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[11px] font-mono text-neutral-400">
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              <span>Zero-downtime rollback invariant</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-              <span>AES-256-GCM encrypted secrets</span>
-            </span>
-            <span>Go Control Plane &bull; PostgreSQL 16 &bull; Redis 7 &bull; Docker Engine</span>
+          {/* Right Column: Clone Command & Runtime Stack Specification */}
+          <div className="lg:col-span-5 animate-forge-enter-delay-2">
+            <div className="relative rounded-lg border border-white/12 bg-[#0c0e13] overflow-hidden shadow-[0_16px_48px_-16px_rgba(0,0,0,0.75)]">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 w-2/5 h-px bg-gradient-to-r from-transparent via-emerald-400 to-transparent animate-forge-beam"
+              />
+              {/* Clone Command Bar */}
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 bg-[#090b10]">
+                <div className="inline-flex items-center gap-2 text-[11px] font-mono text-neutral-400">
+                  <Terminal className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Obtain via Git</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyClone}
+                  aria-label="Copy git clone command"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/10 bg-[#12161e] hover:border-white/25 text-[11px] font-mono text-neutral-200 hover:text-white transition-colors touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                      <span className="text-emerald-300">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="px-3.5 py-2.5 border-b border-white/10 bg-[#07080b]">
+                <code className="block font-mono text-[11px] sm:text-xs text-emerald-300 break-all sm:break-normal select-all">
+                  {SITE_CONFIG.cloneCommand}
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-1.5 h-3.5 ml-1.5 align-middle bg-emerald-400 animate-forge-cursor"
+                  />
+                </code>
+              </div>
+
+              <span className="sr-only" aria-live="polite">
+                {copied ? 'Git clone command copied to clipboard.' : ''}
+              </span>
+
+              {/* Grounded Stack Specs */}
+              <dl className="divide-y divide-white/[0.06] text-xs">
+                {RUNTIME_SPECS.map((item) => (
+                  <div
+                    key={item.label}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2"
+                  >
+                    <dt className="font-mono text-[11px] text-neutral-400 shrink-0">
+                      {item.label}
+                    </dt>
+                    <dd className="font-mono text-[11px] text-neutral-200 text-right truncate">
+                      {item.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+
+              {/* Public Showcase Notice */}
+              <div className="px-3.5 py-2 border-t border-white/10 bg-[#090b10] text-[11px] text-neutral-400 leading-snug">
+                <span className="text-sky-300 font-mono">Public showcase:</span>{' '}
+                No backend or Docker daemon runs on this site. Clone to run locally.
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Animated Product Dashboard Preview */}
-        <div className="max-w-6xl mx-auto">
-          <ProductPreview />
-        </div>
+        {/* Product Control Plane Preview */}
+        <ProductPreview />
       </div>
     </section>
   );
