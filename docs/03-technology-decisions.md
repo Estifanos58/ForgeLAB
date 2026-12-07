@@ -27,7 +27,7 @@
 | Application Runtime | **Docker** | Container build and execution environment |
 | Authentication Providers | **Email/Password, Google OAuth, GitHub OAuth** | Multi-provider auth with backend-owned session issuing (HttpOnly cookies) |
 | Reverse Proxy | **Caddy 2 (`caddy:2-alpine`)** | Integrated in `docker-compose.yml` (`infra/caddy/Caddyfile`) & controlled dynamically via Caddy Admin API (`CADDY_ADMIN_URL`) for custom domains & HTTPS; internal Go `TrafficRouter` handles opt-in `blue_green` switching |
-| Frontend | **Next.js 16.3.6 Active LTS + React 19 + TypeScript** | Modern App Router, `route.ts` same-origin API proxy, tightened CSP, Tailwind CSS, landing page and dashboard |
+| Frontend | **Next.js 16.4.6 + React 19 + TypeScript** | Modern App Router, `route.ts` same-origin API proxy, tightened CSP, Tailwind CSS, landing page and dashboard |
 | Observability | **Native Telemetry + Audit Trail (OpenTelemetry Future)** | Backend-sampled/cached live metrics, PostgreSQL `metrics_history` retention, redacted `audit_logs`, & `/api/diagnostics`; OpenTelemetry/Prometheus export (`/api/metrics`) remains future work |
 
 ## Important Technology Constraints

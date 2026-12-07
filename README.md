@@ -1,372 +1,222 @@
 # ForgeLAB — Self-Hosted Application Deployment Platform
 
-ForgeLAB is a single control-plane application deployment platform built in Go. It manages the entire container deployment lifecycle: direct local-directory deployment without browser upload, optional archive upload fallback, authorized GitHub repository import, heuristic runtime framework detection, automatic multi-stage container builds, Dockerfile execution, dynamic host and internal port mapping, health/readiness check gating, live WebSocket log streaming, AES-256-GCM secret and OAuth token encryption, and rollback safety.
+**A local-first, Docker-native application deployment platform built with a Go control plane, PostgreSQL 16, Redis 7, and Next.js 16.**
+
+ForgeLAB gives developers a single self-hosted control plane to build, deploy, monitor, expose, and roll back containerized applications on their own computer or server—without cloud lock-in, manual reverse-proxy wiring, or browser archive uploads.
+
+> **Engineering Diagrams:** See [docs/16-architecture-diagrams.md](docs/16-architecture-diagrams.md) for Mermaid diagrams covering system topology, Go packages, PostgreSQL schema, deployment lifecycle, multi-service DAG orchestration, authentication, WebSockets, public sharing, security boundaries, and Docker Compose infrastructure.
 
 ---
 
-## Architecture Overview
+## Why ForgeLAB Exists
 
-- **Backend Control Plane**: Go (REST API via `chi` + WebSockets via `gorilla/websocket` with Redis Pub/Sub)
-- **Database**: PostgreSQL 16 (Durable records for users, identities, projects, services, service deployments, secrets, github integrations, repository imports, custom domains, metrics history, audit logs, and logs)
-- **Service-First Architecture**: Projects compose multiple autonomous services with independent deployment pipelines (`POST /api/projects/{id}/services/{serviceId}/deploy`), per-service deployment modes (`standard` or opt-in `blue_green` zero-downtime cutover via `TrafficRouter` at `/proxy/services/{serviceId}`), rollbacks, and log streams
-- **Work Queue & Lease Ownership**: Redis 7 (`LPUSH` / `BRPOP` queue with cryptographically unique execution lease tokens, Lua atomic renewal/recovery, heartbeat cancellation check, automatic orphaned release reconciler, and O(1) state indexing)
-- **Runtime Engine & Sandboxing**: Docker Engine SDK with strict trust boundary enforcement (no-new-privileges, `CapDrop: ["ALL"]`, strict security allowlist `allowedContainerCapabilities` permitting only `CHOWN`, `SETGID`, `SETUID` while normalizing `CAP_` prefixes and rejecting disallowed capabilities fail-closed with `ErrCapabilityNotAllowed`, non-root execution profiles, rejection of `/var/run/docker.sock` and sensitive mounts, rejection of `host` and `container:` network namespace sharing, enforced per-service CPU/RAM/PID resource limits, per-owner cumulative resource/storage quotas, and truthful rejection of unsupported `ephemeral_storage_mb` disk quotas)
-- **Control-Plane Network Isolation**: The privileged ForgeLAB backend container is never connected to tenant Docker networks; preview routing resolves strictly via published container host ports (`HostPort`) with management port shielding (:8080, :4142, :3000, :5432, :6379)
-- **Custom Domains & Caddy HTTPS Ingress**: Integrated `caddy:2-alpine` reverse proxy in Compose (`infra/caddy/Caddyfile`, persistent `forgelab_caddy_data` and `forgelab_caddy_config` volumes, `CADDY_ADMIN_URL=http://caddy:2019`). Domains require DNS TXT verification (`_forgelab-verify.<domain>`) and are reported `https_active: true` (`tls_status: "active"`) only after confirmed Caddy Admin API route provisioning—truthfully reporting `proxy_unconfigured` otherwise
-- **Guest Mode Security**: Disabled by default in `.env.example` and production, while available via explicit configuration (`FORGELAB_ALLOW_GUEST_MODE=true`) or local dev defaults with isolated guest browser sessions
-- **Proxy Trust & Dynamic CORS**: Untrusted clients have spoofed forwarding headers stripped at the boundary; dynamic preview host registry validates active tunnel hosts without broad wildcard origins
-- **Gateway & Tunnel Reliability**: Production gateway requires verified TLS (`GATEWAY_TLS_SKIP_VERIFY=true` rejected; automatic plaintext fallback eliminated). Cloudflare Quick Tunnels feature graceful termination (`cmd.Cancel` with SIGINT & bounded WaitDelay), startup-state race elimination, and startup stale share reconciliation
-- **Authentication, Token Lifespans & WebSockets**: Extended active token (default 48h, > 1 day) and refresh token (default 14d, > 1 week) defaults supporting duration strings and minutes/days, prolonged 24h session inactivity limits, bidirectional session updates during active WebSocket communication, cross-tab refresh mutex, and transaction commit grace cache
-- **Health, Self-Healing, Auto-Rollback & Diagnostics**: Lightweight `/health` liveness probe, deep dependency `/ready` probe, `/health/queue`, `/health/logs`, configurable background self-heal container restarts (`FORGELAB_SELF_HEAL_*`), crash-loop detection (`FORGELAB_CRASH_LOOP_*`), automatic rollback after sustained health-check failures or crash loops (`FORGELAB_AUTO_ROLLBACK_*`) preserving and verifying the prior healthy container (`VerifyPreviousHealthyContainer` / `RestorePreviousHealthyContainer`), and actionable system/project diagnostics (`GET /api/diagnostics`, `GET /api/projects/{id}/diagnostics`)
-- **Monitoring, Metrics History & Operational Audit Trail**: Backend-sampled and TTL-cached live metrics (`FORGELAB_METRICS_CACHE_TTL`), periodic background metrics history persisted to PostgreSQL with configurable retention (`FORGELAB_METRICS_SAMPLE_INTERVAL`, `FORGELAB_METRICS_RETENTION_DAYS`), and secret-redacted `audit_logs` covering deployments, rollbacks, secrets, domains, volumes, and imports
-- **Rate Limiting**: Configurable fixed-window counter throttling (`ratelimit`) backed by Redis/in-memory for authentication, uploads, deployments, and WebSockets returning HTTP 429
-- **Deployment Lifecycle & Persistent Volumes**: Immediate cancellation abort during heartbeats, atomic superseding of obsolete queued builds, strict non-regression invariant for healthy containers, and project-scoped persistent volume inspection, Docker disk usage visibility, and `.tar.gz` backup/safe restore (`409 ErrVolumeInUse` if mounted)
-- **Source Ingestion & Push-to-Deploy**: Local Agent CLI (`cmd/agent`) with loopback `127.0.0.1:4142` binding, Windows NTFS junction/8.3 short-path canonicalization, and interactive Session 0 guard; archive upload fallback (`/api/sources/upload`) with restricted permissions and 1GB per-owner quota; restart-recoverable GitHub repository imports (`RecoverInterruptedImports`, durable state, cancel/retry); and HMAC-SHA256 verified push-to-deploy webhooks (`POST /api/webhooks/github`)
-- **Build Strategy**: Direct build context streaming with `.dockerignore` pruning, TAR symlink-escape enforcement (`ErrSymlinkEscape`), bounded 64KB log lines, automatic heuristic multi-stage container build generation & custom Dockerfile build strategy
-- **Host Port Range**: Dynamic port allocation in the range **`10000–60000`** with dynamic container internal port mapping
-- **Frontend**: Next.js 16.4.6 + React 19 + TypeScript + Tailwind CSS with hardened Content Security Policy (`next.config.ts`)
-- **Secure Public Sharing**: Authenticated outbound Yamux multiplexed tunnel connecting to a standalone public gateway (`cmd/gateway`) for public HTTPS links without inbound port forwarding
-- **Deployment Safety Invariant**: Failed releases never terminate or replace the previous running deployment.
+Deploying multi-service applications on personal hardware or a self-managed VPS typically means stitching together ad-hoc `docker build` scripts, manual port allocation, `.env` files, reverse-proxy rules, and tailing logs across terminals. ForgeLAB unifies that entire lifecycle into one control plane:
+
+- **Zero-upload local deployments:** Validate and stream local host directories directly to Docker Engine (`io.Pipe()` + `.dockerignore` pruning) or pick folders natively via the loopback Local Agent (`127.0.0.1:4142`).
+- **Deterministic multi-service orchestration:** Parse `compose.yaml` / `docker-compose.yml` or multi-service directories into Kahn DAG execution tiers with readiness gates and automatic peer connection string resolution.
+- **Health-gated releases & rollback safety:** Failed builds or unhealthy candidates never terminate or replace the currently running deployment (`projects.current_deployment_id` advances only after readiness checks pass).
+- **Private by default:** Runs 100% on infrastructure you own, with AES-256-GCM secret encryption, secret-redacted logs, and strict container sandboxing.
 
 ---
 
-## Current Status & Verification Methodology
+## Core Features & Technical Capabilities
 
-- **Current Implementation State:** The local-deployment MVP vertical slice is **IMPLEMENTED**.
-- **Authoritative Verification Methodology:** ForgeLAB enforces **physical manual verification** by the human project owner in the live environment as the sole authoritative completion criterion.
-- **Automated Tests:** Existing unit tests in `backend/internal/...` validate cryptographic, path security, and state machine algorithms, but they are **non-authoritative** artifacts. Features remain unverified until manually tested per [docs/12-manual-verification.md](docs/12-manual-verification.md).
+- **Unified Source Ingestion:**
+  - **Direct Local Directory (`local_directory`):** Zero-upload filesystem validation (`PathValidator` with Windows NTFS junction / 8.3 short-path / `\??\` and POSIX symlink canonicalization) and streaming `io.Pipe()` build contexts.
+  - **Local Agent CLI (`cmd/agent`, `local_agent`):** Loopback `127.0.0.1:4142` host daemon with interactive desktop folder picker (`start-agent.ps1` / `start-agent.sh`), Session 0 guard, and scrubbed unauthenticated status.
+  - **Archive Upload Fallback (`local_upload`):** Streaming multipart `.zip` / `.tar.gz` / `.tgz` uploads up to 100 MB with `0700`/`0600` workspace isolation.
+  - **GitHub Integration (`github` / `github_public`):** GitHub App (short-lived installation tokens), GitHub OAuth, fine-grained PAT, or unauthenticated public repo import—pinned to 40-char commit SHAs, restart-recoverable (`RecoverInterruptedImports`), with HMAC-SHA256 push-to-deploy webhooks (`POST /api/webhooks/github`).
+- **Multi-Service DAG & Docker SDK:**
+  - Authoritative discovery engine (`internal/discovery`) supporting `compose.yaml` / `docker-compose.yml` and heuristic runtime detection (Go, Node.js/Next.js, Python, Java, Rust, PHP, static nginx).
+  - Dynamic host port allocation (`10000–60000`) with conflict retries and isolated tenant/ingress Docker networks (`forgelab-net-<project>`, `forgelab-ingress-net`).
+- **Health Gating, Blue-Green Cutover & Self-Healing:**
+  - Deployment-time readiness strategies (`auto`, `http`, `tcp`, `docker`, `none`) with candidate alias isolation (`forgelab-app-candidate-<deployID>`).
+  - Per-service `standard` or opt-in `blue_green` mode via `TrafficRouter` (`/proxy/services/{serviceId}`).
+  - Continuous background health monitoring (`CheckContinuousRuntimeHealth`) with bounded self-heal restarts, crash-loop/OOM detection, and cooldown-guarded automatic rollback.
+- **Observability, Volumes & Audit Trail:**
+  - Live WebSocket log streaming (`gorilla/websocket` + Redis Pub/Sub) with single-use 60s tickets (`POST /api/ws/ticket`), sequence replay, and `All` / `Deployment` / `Production` filters.
+  - TTL-cached runtime container metrics (`GET /api/projects/{id}/metrics`), PostgreSQL historical telemetry (`service_metrics_samples`), operational diagnostics (`/api/diagnostics`), and secret-redacted `audit_logs`.
+  - Project-scoped persistent Docker volume inspection, disk usage telemetry, and `.tar.gz` backup/restore (`409 Conflict` mount guard).
+- **Custom Domains & Secure Public Sharing:**
+  - Bundled `caddy:2-alpine` reverse proxy (`infra/caddy/Caddyfile`, Admin API `:2019`) with DNS TXT ownership verification (`_forgelab-verify.<domain>`) and truthful `https_active` / `proxy_unconfigured` reporting.
+  - Outbound public preview sharing without port forwarding via **Cloudflare Quick Tunnels** (`trycloudflare.com`, default) or the standalone **Public Gateway** (`cmd/gateway`, Yamux over TLS `:8443`).
+
+---
+
+## Technology Stack & Architecture Overview
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Control Plane** | Go 1.26 (`chi/v5`, `gorilla/websocket`) | REST API, WebSocket Hub, embedded Redis queue worker, health/metrics loops |
+| **Database** | PostgreSQL 16 (`pgx/v5`, `golang-migrate`) | Users, OAuth identities, projects, services, deployments, secrets, logs, domains, audit trail (migrations `000001`–`000027`) |
+| **Queue & Pub/Sub** | Redis 7 (`go-redis/v9`) | `LPUSH`/`BRPOP` work queue with cryptographic lease tokens, Lua recovery, OAuth state, rate limiting, log Pub/Sub |
+| **Container Engine** | Docker Engine SDK (`moby/moby/client`) | Streaming builds, container sandboxing, network isolation, volume backup/restore, runtime stats |
+| **Reverse Proxy** | Caddy 2 (`caddy:2-alpine`) | Custom-domain HTTPS/ACME termination and Admin API route synchronization |
+| **Frontend** | Next.js 16.4.6 + React 19 + TypeScript + Tailwind CSS | App Router UI, same-origin `/api/[[...path]]` proxy, hardened CSP (`next.config.ts`) |
+| **Auxiliary Binaries** | `cmd/agent`, `cmd/gateway`, `cmd/migrate` | Local desktop folder picker/streamer, standalone Yamux public gateway, SQL migration CLI |
+
+---
+
+## Deployment Modes: Marketing-Only vs. Full Self-Hosted
+
+ForgeLAB's frontend (`frontend/src/lib/config/deployment-mode.ts`) enforces an explicit separation between two modes controlled by `NEXT_PUBLIC_APP_MODE`:
+
+| Aspect | `marketing` Mode (`NEXT_PUBLIC_APP_MODE=marketing`) | `full` Mode (`NEXT_PUBLIC_APP_MODE=full`, default) |
+| :--- | :--- | :--- |
+| **Purpose** | Public showcase website & documentation entry point | Full self-hosted deployment console & control plane |
+| **Backend / Docker** | None. `/api/*` returns `503 MARKETING_MODE_ONLY`; WebSockets disabled | Full Go backend (`:8080`), PostgreSQL, Redis, Docker Engine, Local Agent |
+| **Auth / Dashboard** | `/dashboard`, `/projects`, `/login`, `/register` render a static self-hosting notice | Full authentication, OAuth, guest mode (if enabled), and operational console |
+| **Search Indexing** | Public `/` is indexable (`index, follow`); `/robots.txt` allows `/` and disallows private paths; `/sitemap.xml` emits `/` when `NEXT_PUBLIC_SITE_URL` is set | Entire instance is excluded from search engines (`noindex, nofollow, nocache` + `Disallow: /` in `/robots.txt`; empty `/sitemap.xml`) |
 
 ---
 
 ## Prerequisites
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Docker Engine 24+ & Compose v2+)
-- [Go 1.26+](https://go.dev/dl/) (required for compiling the backend, running migrations, and running the host backend in Workflow A)
-- [Node.js 20+](https://nodejs.org/) (required for running the host frontend Next.js 16 console in Workflow A)
+- **[Docker Desktop](https://www.docker.com/products/docker-desktop/) / Docker Engine 24+ & Compose v2+** (required for all container builds and backing services)
+- **[Go 1.26+](https://go.dev/dl/)** (required for host-run backend in Workflow A, running migrations, or building `cmd/agent` / `cmd/gateway`)
+- **[Node.js 20+](https://nodejs.org/)** (required for running the Next.js 16 frontend locally in Workflow A)
+- **`cloudflared`** *(optional)* — required only if using Cloudflare Quick Tunnels for domainless public preview sharing
 
 ---
 
-## Development Setup & Workflows
+## Local Installation & Startup
 
-ForgeLAB provides two setups depending on your workflow. Because ForgeLAB deploys projects from absolute directory paths on the host filesystem, the Go backend requires direct visibility into your local source tree. Full details are documented in [docs/11-development-environment.md](docs/11-development-environment.md).
+Choose between **Workflow A** (host-run Go backend + Next.js, recommended when deploying arbitrary local directories) and **Workflow B** (full 6-service Docker Compose stack). See [docs/11-development-environment.md](docs/11-development-environment.md) for full details.
 
-### Workflow A: Local-Source Development (Host-Run Backend) — Recommended
+### Workflow A: Host-Run Backend + Next.js (Recommended for Local Repos)
 
-In this workflow, backing services (PostgreSQL, Redis) run in Docker Compose while the Go backend and frontend run directly on the host. This ensures that arbitrary local host repository paths (e.g. `C:\dev\my-app` or `/home/user/my-app`) are naturally accessible to ForgeLAB's `PathValidator` and snapshot routines.
-
-#### 1. Start Backing Infrastructure
-Start PostgreSQL and Redis in the background:
 ```bash
-docker compose up -d postgres redis
-```
-
-#### 2. Configure Environment & Run Migrations
-Copy the configuration template:
-```bash
+# 1. Clone and configure environment
+git clone https://github.com/Estifanos58/ForgeLAB.git
+cd ForgeLAB
 cp .env.example .env
-```
-Execute schema migrations against local PostgreSQL:
-```bash
+
+# 2. Start PostgreSQL and Redis
+docker compose up -d postgres redis
+
+# 3. Apply database migrations and start the Go control plane (:8080)
 cd backend
 go run cmd/migrate/main.go up
-```
-
-#### 3. Run the Go Backend
-```bash
-cd backend
 go run cmd/server/main.go
 ```
-The backend API is now running at `http://localhost:8080`.
 
-#### 4. Run the Next.js Frontend
-In a separate terminal:
+In a second terminal, start the Next.js console (`:3000`):
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000) in your browser:
-1. Register a new user account and log in.
-2. Create a project specifying an absolute repository path on your host containing a `Dockerfile`.
-3. Trigger a deployment and inspect live build and runtime logs over WebSockets.
-4. Access the deployed application on its allocated dynamic host port (`10000–60000`).
 
----
+Open [http://localhost:3000](http://localhost:3000), register an account, and create a project pointing to a local directory or GitHub repository.
 
-### Workflow B: Container Infrastructure Setup (Docker Compose)
+### Workflow B: Full Docker Compose Stack (6 Services)
 
-You can also launch all 6 services (`postgres`, `redis`, `migrate`, `backend`, `frontend`, and `caddy`) using Docker Compose:
 ```bash
+cp .env.example .env
 docker compose up --build
 ```
 
-To run database migrations using Docker Compose:
-```bash
-docker compose run --rm migrate up
-```
-Or execute directly inside a running backend container:
-```bash
-docker compose exec backend /app/forgelab-migrate up
-```
+This boots `postgres`, `redis`, `migrate` (runs `forgelab-migrate up` and exits), `backend` (`127.0.0.1:8080`), `frontend` (`127.0.0.1:3000`), and `caddy` (`:80` / `:443`).
 
-#### Containerized Stack Highlights:
-1. **Configured Host Source Root:** In `docker-compose.yml`, the backend container mounts `${FORGELAB_HOST_SOURCE_ROOT:-./}:/host-projects:ro` as a read-only volume. When running ForgeLAB in Docker, configure `FORGELAB_HOST_SOURCE_ROOT` to your host projects directory (e.g. `C:\Users\username\Projects` or `/home/user/projects`). The backend automatically translates host paths to the container mount safely.
-2. **Host Local Agent Option:** Start `.\start-agent.ps1` (Windows) or `./start-agent.sh` (Linux/macOS) on `http://127.0.0.1:4142`; Compose configures `FORGELAB_AGENT_URL=http://host.docker.internal:4142` automatically.
-3. **Integrated Caddy Reverse Proxy (`caddy:2-alpine`):** Binds `${CADDY_HTTP_PORT_BINDING:-80}:80` and `${CADDY_HTTPS_PORT_BINDING:-443}:443` with baseline config at [infra/caddy/Caddyfile](infra/caddy/Caddyfile), persistent volumes `forgelab_caddy_data` (`/data`) and `forgelab_caddy_config` (`/config`), and dynamic route provisioning via `CADDY_ADMIN_URL=http://caddy:2019`.
-4. **Path Security & Streaming:** ForgeLAB enforces `FORGELAB_ALLOWED_SOURCE_ROOTS` and streams Docker build contexts from the filesystem with `.dockerignore` pruning and TAR symlink-escape enforcement, eliminating browser uploads and disk duplication.
-
-For active development with host-native source trees, use **Workflow A**.
+- Set `FORGELAB_HOST_SOURCE_ROOT` in `.env` (e.g., `C:\Users\you\Projects` or `/home/you/projects`) to mount host projects read-only into `/host-projects`.
+- To run migrations manually in Compose: `docker compose run --rm migrate up`.
 
 ---
 
-## Secure Public Project Sharing
+## Environment Configuration
 
-ForgeLAB enables users deploying applications on their own computers to share secure, public HTTPS links with anyone worldwide—without purchasing a domain, configuring DNS, opening firewall ports, or having a public IP address.
+Copy `.env.example` to `.env`. Key variables include:
 
-ForgeLAB supports two sharing providers:
-1. **Cloudflare Quick Tunnels (`cloudflare`, default):** Domainless, zero-configuration sharing providing an instant `https://<random>.trycloudflare.com` HTTPS URL directly to the running application.
-2. **Self-Hosted Public Gateway (`gateway`, optional):** Advanced provider for organizations with their own domain, public server, wildcard DNS, and TLS certificates.
-
----
-
-### Provider 1: Cloudflare Quick Tunnels (Default / Domainless)
-
-Cloudflare Quick Tunnels use Cloudflare's free, anonymous tunnel service (`trycloudflare.com`). No domain or Cloudflare account is required.
-
-```text
-Visitor's Browser (Anywhere on Internet)
-       │
-       ▼ (HTTPS :443)
-┌──────────────────────────────────────────────┐
-│  Cloudflare Edge (trycloudflare.com)         │  (Cloudflare Global Anycast)
-└──────────────────────┬───────────────────────┘
-                       │
-                       │ Outbound Tunnel Connection (QUIC/HTTP2)
-                       │ (Initiated from local computer by cloudflared)
-                       ▼
-┌──────────────────────────────────────────────┐
-│  cloudflared Child Process                   │  (Managed by ForgeLAB)
-└──────────────────────┬───────────────────────┘
-                       │ Loopback HTTP (:random_port)
-                       ▼
-┌──────────────────────────────────────────────┐
-│  Share-Scoped Router (backend/internal/tunnel)│ (Bound to 127.0.0.1:0)
-│  - Longest-prefix route matching (/api -> backend, / -> frontend)
-│  - Strict path traversal defense (rejects '..' and '%2e%2e')
-│  - Blocks ForgeLAB management (:8080) and infra ports (:5432, :6379, :4142)
-│  - Bidirectional WebSocket proxying
-└──────────────┬───────────────────────────────┘
-               │ Local Reverse Proxy (127.0.0.1)
-        ┌──────┴──────┐
-        ▼             ▼
-┌──────────────┐ ┌──────────────┐
-│ Frontend App │ │ Backend API  │  (Docker containers on 127.0.0.1:host_port)
-└──────────────┘ └──────────────┘
-```
-
-#### Prerequisites
-Install `cloudflared` on the host running ForgeLAB:
-- **macOS:** `brew install cloudflared`
-- **Linux (Debian/Ubuntu):**
-  ```bash
-  curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
-  echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
-  sudo apt-get update && sudo apt-get install -y cloudflared
-  ```
-- **Linux (Arch):** `sudo pacman -S cloudflared`
-- **Windows:** `winget install --id Cloudflare.cloudflared`
-
-#### Configuration (`.env`)
-```env
-FORGELAB_SHARING_ENABLED=true
-FORGELAB_SHARING_PROVIDER=cloudflare
-FORGELAB_CLOUDFLARED_PATH=cloudflared
-FORGELAB_APP_HOST_IP=127.0.0.1
-```
-
-#### Quick Tunnel Characteristics & Limitations
-- **Ephemeral URLs:** Every time a share is revoked and recreated, Cloudflare assigns a new random `*.trycloudflare.com` hostname.
-- **Development & Testing:** Intended for previews, staging demonstrations, and pair debugging, not long-term production hosting.
-- **Protocols Supported:** HTTP/1.1, HTTP/2, and WebSockets (full duplex).
-- **Unsupported:** Server-Sent Events (SSE) responses are buffered by Cloudflare Quick Tunnels and may not stream in real-time.
-- **Config Conflicts:** If you already have a `~/.cloudflared/config.yml` configured for named tunnels, Quick Tunnels may report a conflict. ForgeLAB detects this and reports actionable guidance.
+| Variable | Default (`.env.example`) | Description |
+| :--- | :--- | :--- |
+| `APP_ENV` | `development` | `development`, `staging`, or `production` (non-dev enforces strong secrets, non-default DB passwords, `COOKIE_SECURE`, and `FORGELAB_ALLOWED_SOURCE_ROOTS`) |
+| `DATABASE_URL` | `postgres://forgelab:...@localhost:5432/forgelab?sslmode=disable` | PostgreSQL 16 connection string |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis 7 connection string |
+| `JWT_SECRET` | dev placeholder | JWT signing secret (must be replaced in production) |
+| `FORGELAB_ENCRYPTION_KEY` | dev base64 key | 32-byte base64 AES-256-GCM key for secrets and OAuth tokens |
+| `NEXT_PUBLIC_APP_MODE` | `full` | `full` (self-hosted app) or `marketing` (public website only) |
+| `NEXT_PUBLIC_SITE_URL` | *(empty)* | Canonical public origin for marketing mode (`sitemap.xml`, `robots.txt`, `metadataBase`) |
+| `FORGELAB_ALLOW_GUEST_MODE` | `false` | Enables isolated guest sessions when explicitly set to `true` |
+| `FORGELAB_ALLOWED_SOURCE_ROOTS` | *(empty)* | Comma-separated host paths permitted for `local_directory` imports |
+| `FORGELAB_SHARING_PROVIDER` | `cloudflare` | `cloudflare` (Quick Tunnels) or `gateway` (self-hosted `cmd/gateway`) |
+| `CADDY_ADMIN_URL` | `http://caddy:2019` *(Compose)* | Caddy Admin API URL for verified custom-domain provisioning |
 
 ---
 
-### Provider 2: Self-Hosted Public Gateway (Optional / Advanced)
+## Authentication, GitHub Integration & Local Agent
 
-For deployments with private infrastructure and custom domains (e.g. `*.preview.yourdomain.com`).
+- **Authentication:** Supports email/password (`bcrypt`), Google OAuth 2.0, and GitHub OAuth 2.0 (`auth_identities`). Sessions use `HttpOnly` cookies (`forgelab_access_token` 48h default, `forgelab_refresh_token` 14d default) with single-transaction atomic refresh rotation and cross-tab Web Locks coordination. Guest mode is disabled by default in `.env.example` and production.
+- **GitHub Integration:** Configure a **GitHub App** (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`/`GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_SLUG`) for short-lived installation tokens, or **GitHub OAuth** (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`). Supports push-to-deploy webhooks at `POST /api/webhooks/github` with HMAC-SHA256 verification and `X-GitHub-Delivery` deduplication. See [docs/15-github-integration.md](docs/15-github-integration.md).
+- **Local Agent (`cmd/agent`):** Run `.\start-agent.ps1` (Windows interactive desktop session) or `./start-agent.sh` (Linux/macOS) to bind `http://127.0.0.1:4142`. Provides a native OS folder picker and streams local build contexts without mounting entire drives into Docker.
 
-```text
-Visitor's Browser
-       │
-       ▼ (HTTPS :443)
-┌──────────────────────────────────────────────┐
-│  Public Gateway (cmd/gateway)                │  (Public Server / VPS)
-│  - Wildcard TLS (*.preview.yourdomain.com)   │
-│  - Authenticated Yamux multiplexer           │
-└──────────────────────┬───────────────────────┘
-                       │ Outbound Yamux Tunnel (TLS :8443)
-                       ▼
-┌──────────────────────────────────────────────┐
-│  ForgeLAB Host (cmd/server)                  │  (User's Local Computer)
-│  - TunnelManager maintains connection        │
-│  - Bounded 5s registration acknowledgments   │
-│  - Isolated share routing & port shielding   │
-└──────────────────────────────────────────────┘
-```
+---
 
-#### Gateway Server Setup
+## Deployment Lifecycle, Monitoring, Custom Domains & Rollback
+
+1. **Lifecycle:** `QUEUED` → `CLONING` → `BUILDING` → `STARTING` → `HEALTH_CHECKING` → `RUNNING` / `FAILED`.
+2. **Monitoring & Diagnostics:** Live runtime stats (`GET /api/projects/{id}/metrics`), historical samples (`GET /api/projects/{id}/metrics/history`), system/project diagnostics (`GET /api/diagnostics`), and redacted `audit_logs`.
+3. **Custom Domains:** Add a domain, verify ownership via DNS TXT (`_forgelab-verify.<domain>`), and sync routes to Caddy (`POST /api/projects/{id}/domains/{domainId}/verify`). Status reports `https_active: true` only after confirmed Caddy provisioning (`proxy_unconfigured` otherwise).
+4. **Public Preview Sharing:** Expose running apps via Cloudflare Quick Tunnels (`trycloudflare.com`) or a self-hosted Yamux Public Gateway (`cmd/gateway`).
+5. **Rollback & Self-Healing:** Failed releases never replace active healthy containers. Manual rollbacks create a new deployment from the prior known-good image; `CheckContinuousRuntimeHealth` handles bounded self-heal restarts and cooldown-guarded auto-rollback.
+
+---
+
+## Security Architecture & Important Limitations
+
+- **Container Sandboxing:** Application containers run with `no-new-privileges:true`, `CapDrop: ["ALL"]`, a fail-closed capability allowlist (`CHOWN`, `SETGID`, `SETUID` only), enforced CPU/RAM/PID limits, and strict rejection of `/var/run/docker.sock` mounts, `host` networking, and `container:` namespace sharing.
+- **Network & Secret Isolation:** Control-plane containers (`backend`, `postgres`, `redis`) never join tenant Docker networks. Secrets and OAuth tokens are encrypted at rest with AES-256-GCM and redacted from logs and diagnostics.
+- **Important Limitations:**
+  - Single-node architecture only (multi-node/Kubernetes orchestration is out of scope).
+  - The backend requires Docker socket access to build and manage containers (see [SECURITY.md](SECURITY.md) for trust-boundary details).
+  - `ephemeral_storage_mb` disk quotas are explicitly rejected as unsupported without host filesystem quota drivers.
+  - Automated test suites validate isolated logic; physical manual verification per [docs/12-manual-verification.md](docs/12-manual-verification.md) remains the authoritative verification gate (`NOT RECORDED` until executed by the project owner).
+
+---
+
+## Verification & Automated Tests
+
 ```bash
+# Backend static checks & unit tests (skipping live Docker daemon tests)
 cd backend
-GATEWAY_HTTPS_ADDR=":443" \
-GATEWAY_TUNNEL_PORT=8443 \
-GATEWAY_TLS_CERT=/etc/letsencrypt/live/yourdomain.com/fullchain.pem \
-GATEWAY_TLS_KEY=/etc/letsencrypt/live/yourdomain.com/privkey.pem \
-GATEWAY_BASE_DOMAIN=preview.yourdomain.com \
-GATEWAY_AUTH_SECRET="your-strong-cryptographic-secret" \
-go run cmd/gateway/main.go
-```
+go vet ./...
+SKIP_DOCKER_LIVE_TEST=1 go test -race -timeout 300s ./...
 
-#### Local ForgeLAB Configuration (`.env`)
-```env
-FORGELAB_SHARING_ENABLED=true
-FORGELAB_SHARING_PROVIDER=gateway
-GATEWAY_TUNNEL_URL=gateway.preview.yourdomain.com:8443
-GATEWAY_PUBLIC_URL=https://preview.yourdomain.com
-GATEWAY_AUTH_TOKEN=your-strong-cryptographic-secret
-FORGELAB_APP_HOST_IP=127.0.0.1
-```
-
-If the gateway is unconfigured or offline, ForgeLAB truthfully reports sharing as `unavailable` with actionable troubleshooting messages rather than simulating a connection.
-
----
-
-## Repository Structure
-
-```text
-ForgeLAB/
-├── docs/                    # Authoritative engineering documentation
-│   ├── 00-current-state.md
-│   ├── 01-product-vision.md
-│   ├── 02-functional-requirements.md
-│   ├── 03-technology-decisions.md
-│   ├── 04-architecture-decisions.md
-│   ├── 05-security-trust-boundaries.md
-│   ├── 06-websocket-contract.md
-│   ├── 07-implementation-roadmap.md
-│   ├── 08-open-questions-future.md
-│   ├── 09-api-contract.md
-│   ├── 10-frontend-architecture.md
-│   ├── 11-development-environment.md
-│   ├── 12-manual-verification.md
-│   ├── 13-decisions.md
-│   ├── 14-known-limitations.md
-│   └── 15-github-integration.md
-├── .github/workflows/       # GitHub Actions CI & CodeQL workflows
-├── infra/caddy/             # Baseline Caddyfile for reverse proxy & automatic TLS
-├── backend/                 # Go control-plane application
-│   ├── cmd/server/          # API server & embedded deployment worker entrypoint
-│   ├── cmd/agent/           # Local agent CLI for streaming local host source trees
-│   ├── cmd/gateway/         # Standalone public gateway daemon for public preview sharing
-│   ├── cmd/migrate/         # SQL migration CLI tool
-│   ├── Dockerfile           # Multi-stage Go backend Dockerfile
-│   ├── internal/            # Core business logic & services
-│   │   ├── agent/           # Local agent HTTP server, folder picker, session manager
-│   │   ├── analyzer/        # Build & configuration analyzer
-│   │   ├── auth/            # JWT authentication & claims
-│   │   ├── config/          # Environment configuration loader & validation
-│   │   ├── crypto/          # AES-256-GCM encryption for secrets & tokens
-│   │   ├── database/        # PostgreSQL connection pool (pgx)
-│   │   ├── detector/        # Heuristic framework & runtime detector
-│   │   ├── discovery/       # Multi-service topology, compose & fingerprint engine
-│   │   ├── docker/          # Docker SDK engine, capability allowlist, recovery, volumes, metrics & diagnostics
-│   │   ├── dockerignore/    # .dockerignore parser and rule matcher
-│   │   ├── envparser/       # Repository .env file parser
-│   │   ├── gateway/         # Public gateway proxy, TLS ingress & stream multiplexing
-│   │   ├── handlers/        # REST HTTP request handlers
-│   │   ├── logging/         # Log persistence & secret redactor
-│   │   ├── middleware/      # Auth, guest isolation, CORS, trusted proxy & security headers
-│   │   ├── models/          # Data models & state machine transitions
-│   │   ├── network/         # Dynamic host port allocator (10000-60000)
-│   │   ├── proxy/           # Blue-green TrafficRouter & Caddy Admin API syncer
-│   │   ├── queue/           # Redis worker queue with lease ownership safety
-│   │   ├── ratelimit/       # Fixed-window rate limiting with in-memory fallback
-│   │   ├── security/        # Windows/Unix path canonicalization, junction/reparse & root boundary validator
-│   │   ├── services/        # User, Project, Service, Deployment, Domain, Webhook, Import, Metrics, Audit & Secret services
-│   │   ├── tararchive/      # Streaming TAR build context & symlink escape enforcement
-│   │   ├── tunnel/          # Cloudflare & gateway outbound tunnels + share router
-│   │   └── websocket/       # WebSocket Hub, single-use tickets & Redis PubSub
-│   └── migrations/          # PostgreSQL schema migrations (000001 to 000027)
-├── frontend/                # Next.js 16.4.6 + React 19 + TypeScript web application
-│   ├── src/app/             # Pages & internal Next API proxy (App Router)
-│   ├── src/components/      # UI, auth, dashboard & marketing components
-│   ├── src/features/        # Domain modules (deployments, services, domains, volumes, metrics, topology, webhooks)
-│   ├── src/lib/             # Typed API clients, session manager & WebSocket hooks
-│   ├── test/                # Frontend Node/tsx unit & security header tests
-│   ├── next.config.ts       # Tightened CSP & HTTP security headers configuration
-│   └── Dockerfile           # Next.js container Dockerfile
-├── docker-compose.yml       # Local stack (postgres, redis, migrate, backend, frontend, caddy)
-├── start-agent.ps1          # Windows interactive desktop Local Agent launcher
-├── start-agent.sh           # Linux/macOS Local Agent launcher
-├── INSTRUCTION.md           # Persistent agent operational memory & workflow
-└── .env.example             # Environment variable template
-```
-
----
-
-## Unit Testing Artifacts
-
-Automated unit and regression tests validate isolated algorithmic and integration logic across the backend and frontend:
-
-```bash
-cd backend
-SKIP_DOCKER_LIVE_TEST=1 go test -timeout 300s ./...
-
+# Frontend lint, unit/SEO tests & production build
 cd frontend
+npm run lint
 npm test
+npm run build
 ```
-
-The test suites cover:
-- **Path Canonicalization & TAR Security:** Traversal defense, Windows NTFS junctions / 8.3 short paths (`CanonicalizeExistingPath`, `\??\` normalization), UNC rejection (`internal/security`), and TAR symlink-escape enforcement (`ErrSymlinkEscape` in `internal/tararchive`).
-- **Container Trust Boundaries:** Capability drop `ALL` and strict allowlist enforcement (`CHOWN`, `SETGID`, `SETUID`, `ErrCapabilityNotAllowed`), socket/sensitive mount rejection, and resource caps (`internal/docker`).
-- **Custom Domains & Caddy Sync:** DNS TXT verification, dynamic Caddy route generation, and truthful `proxy_unconfigured` status handling (`internal/services`, `internal/proxy`, `internal/handlers`).
-- **Recovery, Self-Healing & Blue-Green Cutover:** Sustained health failure auto-rollback, crash-loop detection, verified preserved-container restoration, and `/proxy/services/{serviceId}` slot routing (`internal/docker`, `internal/proxy`).
-- **GitHub Import Recovery & Webhooks:** Startup `RecoverInterruptedImports`, durable cancel/retry state, HMAC-SHA256 webhook verification, and `X-GitHub-Delivery` deduplication (`internal/services`, `internal/handlers`).
-- **Volumes, Metrics, Audit Logs & Diagnostics:** Volume validation & archive safety bounds, TTL-cached runtime metrics & historical retention, secret-redacted `audit_logs`, and diagnostic aggregation (`internal/docker`, `internal/services`, `internal/handlers`).
-- **JWT, Crypto, Logs & WebSockets:** Claims & token rotation (`internal/auth`), AES-256-GCM encryption (`internal/crypto`), log redaction (`internal/logging`), state transitions (`internal/models`), and channel/ticket isolation (`internal/websocket`).
-- **Frontend Regression & CSP Tests:** Trusted-proxy header stripping, hardened CSP & HSTS headers, WebSocket tickets, log filters, session sync, and local agent checks (`frontend/test/`).
-
-*Note: Automated tests are supportive engineering artifacts. Live host-environment validation remains governed by [docs/12-manual-verification.md](docs/12-manual-verification.md), where physical test records remain `NOT RECORDED` until executed.*
 
 ---
 
-## Engineering Documentation Index
+## Documentation Index
 
-The `docs/` directory represents ForgeLAB's persistent engineering memory:
-
-- [docs/00-current-state.md](docs/00-current-state.md) — **Start here:** Implementation audit baseline, documentation status, and implementation matrix
-- [docs/01-product-vision.md](docs/01-product-vision.md) — Product scope, principles, and non-goals
-- [docs/02-functional-requirements.md](docs/02-functional-requirements.md) — Implemented vs. future functional requirements
-- [docs/03-technology-decisions.md](docs/03-technology-decisions.md) — Tech stack rationale and rejected alternatives
-- [docs/04-architecture-decisions.md](docs/04-architecture-decisions.md) — Architecture, state machine, and data models
-- [docs/05-security-trust-boundaries.md](docs/05-security-trust-boundaries.md) — Security model, Docker socket trust, CSP, and secrets
-- [docs/06-websocket-contract.md](docs/06-websocket-contract.md) — Realtime WebSocket specifications & single-use ticket auth
-- [docs/07-implementation-roadmap.md](docs/07-implementation-roadmap.md) — Implementation roadmap & verification tracking
-- [docs/08-open-questions-future.md](docs/08-open-questions-future.md) — Resolved platform architecture & deferred scope
-- [docs/09-api-contract.md](docs/09-api-contract.md) — Complete REST & WebSocket API contract
-- [docs/10-frontend-architecture.md](docs/10-frontend-architecture.md) — Next.js UI structure and state architecture
-- [docs/11-development-environment.md](docs/11-development-environment.md) — Development setup, ports, environment variables, and troubleshooting
-- [docs/12-manual-verification.md](docs/12-manual-verification.md) — Authoritative physical test procedures
-- [docs/13-decisions.md](docs/13-decisions.md) — Architecture Decision Records (DEC-001 to DEC-017)
-- [docs/14-known-limitations.md](docs/14-known-limitations.md) — Identified limitations, investigation items, and backlog
-- [docs/15-github-integration.md](docs/15-github-integration.md) — GitHub App, OAuth, recoverable imports & push-to-deploy design
+| Document | Description |
+| :--- | :--- |
+| [docs/00-current-state.md](docs/00-current-state.md) | Implementation audit baseline and capability matrix |
+| [docs/01-product-vision.md](docs/01-product-vision.md) | Product scope, principles, and non-goals |
+| [docs/02-functional-requirements.md](docs/02-functional-requirements.md) | Implemented vs. future functional requirements |
+| [docs/03-technology-decisions.md](docs/03-technology-decisions.md) | Tech stack rationale and rejected alternatives |
+| [docs/04-architecture-decisions.md](docs/04-architecture-decisions.md) | Core architecture, state machine, and data models |
+| [docs/05-security-trust-boundaries.md](docs/05-security-trust-boundaries.md) | Security model, Docker socket trust, CSP, and secrets |
+| [docs/06-websocket-contract.md](docs/06-websocket-contract.md) | Realtime WebSocket specification & single-use tickets |
+| [docs/07-implementation-roadmap.md](docs/07-implementation-roadmap.md) | Implementation roadmap & verification tracking |
+| [docs/08-open-questions-future.md](docs/08-open-questions-future.md) | Resolved platform architecture & deferred scope |
+| [docs/09-api-contract.md](docs/09-api-contract.md) | Complete REST & WebSocket API contract |
+| [docs/10-frontend-architecture.md](docs/10-frontend-architecture.md) | Next.js UI structure, deployment modes, and state architecture |
+| [docs/11-development-environment.md](docs/11-development-environment.md) | Development setup, ports, environment variables, and troubleshooting |
+| [docs/12-manual-verification.md](docs/12-manual-verification.md) | Authoritative physical test procedures |
+| [docs/13-decisions.md](docs/13-decisions.md) | Architecture Decision Records (`DEC-001`–`DEC-017`) |
+| [docs/14-known-limitations.md](docs/14-known-limitations.md) | Identified limitations, investigation items, and backlog |
+| [docs/15-github-integration.md](docs/15-github-integration.md) | GitHub App, OAuth, recoverable imports & push-to-deploy design |
+| [docs/16-architecture-diagrams.md](docs/16-architecture-diagrams.md) | 10 Mermaid diagrams (system, backend, DB, lifecycle, auth, security, Compose) |
 
 ---
 
 ## Security, Contributing & License
 
-- **Security Policy:** See [SECURITY.md](SECURITY.md) for our vulnerability reporting process, Docker socket isolation limitations, multi-tenancy requirements, and defense-in-depth mitigations.
-- **Contributing Guidelines:** See [CONTRIBUTING.md](CONTRIBUTING.md) for architectural invariants, coding conventions, and setup instructions.
-- **License:** See [LICENSE](LICENSE) for copyright and licensing terms. All rights reserved by Estifanos Kebe (@Estifanos58) pending formal open-source release.
-
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+- **Contributing Guidelines:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **License:** [LICENSE](LICENSE) — All rights reserved by Estifanos Kebe (@Estifanos58) pending formal open-source release.

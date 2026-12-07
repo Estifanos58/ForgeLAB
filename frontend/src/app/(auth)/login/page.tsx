@@ -3,7 +3,7 @@ import { LoginForm } from '@/components/auth/login-form';
 import { Spinner } from '@/components/ui/spinner';
 
 export const metadata = {
-  title: 'Sign In — ForgeLAB',
+  title: 'Sign In',
   description: 'Sign in to the ForgeLAB control plane to manage containers and deployments.',
 };
 

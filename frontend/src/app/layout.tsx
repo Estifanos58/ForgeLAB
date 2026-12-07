@@ -16,7 +16,7 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   ...(siteUrl ? { metadataBase: new URL(siteUrl) } : {}),
   title: {
-    default: `${SITE_CONFIG.name} — Self-Hosted Application Deployment Platform`,
+    default: `${SITE_CONFIG.name} — Self-Hosted Docker Application Deployment Platform`,
     template: `%s | ${SITE_CONFIG.name}`,
   },
   description: SITE_CONFIG.description,
@@ -27,26 +27,22 @@ export const metadata: Metadata = {
     'ForgeLAB',
     'self-hosted deployment platform',
     'Docker deployment',
-    'container orchestration',
+    'container deployment',
     'local-first PaaS',
-    'Docker Compose',
-    'blue-green deployment',
     'developer infrastructure',
+    'Docker Compose',
+    'multi-service orchestration',
+    'blue-green deployment',
+    'automatic rollback',
+    'Go control plane',
   ],
-  ...(siteUrl
-    ? {
-        alternates: {
-          canonical: '/',
-        },
-      }
-    : {}),
   openGraph: {
     type: 'website',
     locale: 'en_US',
     siteName: SITE_CONFIG.name,
     title: `${SITE_CONFIG.name} — ${SITE_CONFIG.tagline}`,
     description: SITE_CONFIG.description,
-    ...(siteUrl ? { url: siteUrl } : {}),
+    ...(marketingOnly && siteUrl ? { url: siteUrl } : {}),
   },
   twitter: {
     card: 'summary_large_image',
@@ -65,9 +61,13 @@ export const metadata: Metadata = {
     : {
         index: false,
         follow: false,
+        nocache: true,
       },
   icons: {
-    icon: '/favicon.ico',
+    icon: [
+      { url: '/favicon.ico', sizes: 'any' },
+      { url: '/icon.svg', type: 'image/svg+xml' },
+    ],
   },
 };
 

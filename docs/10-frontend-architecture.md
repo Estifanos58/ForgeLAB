@@ -1,7 +1,7 @@
 # ForgeLAB — Frontend Architecture & UI Specification
 
 **Status:** Current Implementation Documentation  
-**Framework:** Next.js 16.3.6 Active LTS (App Router) + React 19 + TypeScript  
+**Framework:** Next.js 16.4.6 (App Router) + React 19 + TypeScript  
 **Styling:** Tailwind CSS + Lucide Icons (Dark Mode theme)  
 **Location:** `frontend/`  
 
@@ -21,7 +21,7 @@
 
 ## 1. Architecture Overview & Design Goals
 
-The ForgeLAB frontend was rebuilt from the ground up on **Next.js 16.3.6 Active LTS** using the App Router, React 19, Tailwind CSS, and the Next.js 16 `proxy.ts` convention (which replaces the legacy `middleware.ts`).
+The ForgeLAB frontend was rebuilt from the ground up on **Next.js 16.4.6** using the App Router, React 19, Tailwind CSS, and the Next.js 16 `proxy.ts` convention (which replaces the legacy `middleware.ts`). It supports two deployment modes via `NEXT_PUBLIC_APP_MODE` (`frontend/src/lib/config/deployment-mode.ts`): `full` (self-hosted console, `noindex, nofollow`) and `marketing` (public website only, indexable root with `robots.ts` and `sitemap.ts` gated by `NEXT_PUBLIC_SITE_URL`).
 
 The frontend serves two primary purposes:
 1. **Developer SaaS Landing Page:** A polished, production-grade landing page (`/`) showcasing ForgeLAB's architecture, Docker build engine, real-time WebSocket log streaming, health-check gating, and rollback capabilities.
@@ -29,7 +29,7 @@ The frontend serves two primary purposes:
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
-│                   Next.js 16.3.6 (App Router)                          │
+│                   Next.js 16.4.6 (App Router)                          │
 │                                                                        │
 │   ┌────────────────────────────────────────────────────────────────┐   │
 │   │               proxy.ts (Route Protection & Session Check)      │   │

@@ -6,7 +6,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
     return [];
   }
 
-  const baseUrl = getConfiguredSiteUrl() || 'http://localhost:3000';
+  const baseUrl = getConfiguredSiteUrl();
+  if (!baseUrl) {
+    return [];
+  }
 
   return [
     {
